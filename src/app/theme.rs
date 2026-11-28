@@ -157,7 +157,18 @@ pub fn ghost_button(text: impl Into<String>) -> egui::Button<'static> {
 /// Paints the deep-blue home-screen backdrop: a vertical gradient with a soft
 /// glow near the top right.
 pub fn paint_backdrop(painter: &egui::Painter, rect: egui::Rect) {
-    let top = Color32::from_rgb(14, 32, 86);
+    paint_backdrop_tinted(painter, rect, Color32::from_rgb(40, 110, 255));
+}
+
+/// Same as [`paint_backdrop`], but the top of the gradient and the glow take on
+/// `tint`, like a console home screen changing colour with the selected game.
+pub fn paint_backdrop_tinted(painter: &egui::Painter, rect: egui::Rect, tint: Color32) {
+    let mix = |base: u8, tinted: u8| ((u16::from(base) * 6 + u16::from(tinted) * 4) / 10) as u8;
+    let top = Color32::from_rgb(
+        mix(14, tint.r() / 3),
+        mix(32, tint.g() / 3),
+        mix(86, tint.b() / 3),
+    );
     let mid = Color32::from_rgb(6, 13, 38);
     let bottom = Color32::from_rgb(3, 5, 14);
     let split = rect.top() + rect.height() * 0.55;
@@ -184,7 +195,7 @@ pub fn paint_backdrop(painter: &egui::Painter, rect: egui::Rect) {
         painter.circle_filled(
             center,
             radius,
-            Color32::from_rgba_unmultiplied(40, 110, 255, 4),
+            Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 4),
         );
     }
 }

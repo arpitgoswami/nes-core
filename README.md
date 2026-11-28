@@ -48,7 +48,7 @@ keyboard input and produces audio.
 | Interface | egui desktop application with a wgpu-backed renderer |
 | Version | `0.5.0` in `Cargo.toml`; source on `main`, not yet tagged |
 | Completion | 65 percent on the project scale, level 6.5 of 10 |
-| Tests | 90 passing across 8 integration files |
+| Tests | 102 passing: 97 across nine integration files plus 5 unit tests in the app |
 | Mappers | 73 iNES mapper ids: 16 hand-written boards plus 57 through a shared extra-board engine |
 | Timing | NTSC and PAL, detected from the cartridge header |
 | Audio | 44.1 kHz non-linear mixer, plus MMC5 and VRC6 expansion audio |
@@ -74,7 +74,7 @@ as a percentage, a ten-segment bar and the per-level list.
 | 5 | Desktop application: library, game view, settings, save states | Closed |
 | 6 | Mapper breadth: 73 ids covering the common and the awkward boards | Closed |
 | 7 | Timing accuracy: per-dot PPU output, exact MMC3 A12 IRQ | In progress |
-| 8 | Input and packaging: gamepad, per-platform builds, a tagged release | Not started |
+| 8 | Input and packaging: gamepad (done), per-platform builds, a tagged release | In progress |
 | 9 | Compatibility: a broad, legally redistributable test library | Not started |
 | 10 | v1.0: per-dot PPU, rewind, netplay, NSF, published compatibility table | Not started |
 
@@ -144,7 +144,8 @@ game behaves correctly.
 | Save states | Implemented | Versioned JSON format, ROM fingerprint check, ten slots per ROM, atomic writes |
 | Settings and library | Implemented | Persisted in the per-user configuration directory |
 | GUI | Implemented | Dark desktop interface with library, game view, settings, save states, achievements and about |
-| Gamepad input | Not implemented | Keyboard only in this build |
+| Gamepad input | Implemented | Up to two controllers through `gilrs`: D-pad or left stick, menu navigation, bumpers switch tabs. Fixed layout; untested on real hardware |
+| Cheats | Implemented | Game Genie codes (6 and 8 letters), RAM freeze codes and a memory search, saved per game |
 | PAL timing | Implemented | Header-detected PAL runs 312 scanlines at 3.2 dots per CPU cycle and 50.007 Hz |
 | Rewind, netplay, NSF playback | Not implemented | Planned; see [Roadmap](#roadmap) |
 
@@ -279,12 +280,29 @@ Emulator shortcuts:
 | <kbd>F11</kbd> | Toggle fullscreen |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open a ROM |
 
-Gamepad support is **not implemented** in this build. The game view reports
-"P1 keyboard" for that reason.
+Gamepads work without setup (up to two, in the order they connect). The D-pad or
+left stick moves, the right face button is A and the bottom face button is B,
+Start and Select are as labelled. In the menus the bumpers switch tabs, the
+bottom face button confirms and the Home button returns to the library.
+
+### Cheats
+
+Open **Cheats** while a game is running. Two kinds of code are accepted:
+
+- **Game Genie**, six or eight letters such as `SXIOPO`, patch what the CPU reads
+  from the cartridge. Eight-letter codes carry a compare value and only apply
+  while the original byte matches.
+- **RAM codes**, written `AAAA:VV` in hex such as `0075:09`, hold a value in CPU
+  RAM every frame. Use them for infinite lives or an invincibility timer.
+
+The **memory search** finds the address for you in any game: press Start, let the
+value change in play (lose a life), enter the new number and press Equals, repeat
+until a few addresses remain, then press Freeze. Cheats are saved per game.
 
 ## Testing and CI
 
-The suite comprises 90 tests in eight integration files:
+The suite comprises 102 tests: 97 in nine integration files plus 5 unit tests
+for the gamepad mapping in `src/app/gamepad.rs`:
 
 | File | Tests | Coverage |
 | --- | --- | --- |
@@ -295,6 +313,7 @@ The suite comprises 90 tests in eight integration files:
 | `tests/emulator.rs` | 5 | Whole-machine frames, NMI timing, DMA stalls, PPU output, save states |
 | `tests/ppu.rs` | 3 | Background output, scroll register behaviour, sprite handling |
 | `tests/audio.rs` | 3 | Triangle pitch, noise rate, output range and DC offset |
+| `tests/cheats.rs` | 7 | Game Genie decoding (6 and 8 letters), RAM codes, bus patching, frame-by-frame freezing, memory search |
 | `tests/controls.rs` | 1 | Controller strobe and shift order |
 
 The CI workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs
@@ -325,7 +344,7 @@ include a legally redistributable test ROM are the most useful kind.
 Planned work, in no strict order:
 
 - Per-dot PPU rendering for exact raster effects, and an A12-filtered MMC3 IRQ
-- Gamepad support through SDL or `gilrs`, and configurable controller ports
+- Rebindable gamepad buttons and configurable controller ports
 - A tagged release with Windows, macOS and Linux binaries, so that the newest
   download is no longer the v0.3.0 archive
 - Further mappers, including multicarts, and VRC7 and FME-7 expansion audio

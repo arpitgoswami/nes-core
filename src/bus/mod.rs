@@ -27,6 +27,10 @@ pub struct Bus {
     pub cart: Rc<RefCell<Cartridge>>,
     pub controllers: [Controller; 2],
     pub open_bus: u8,
+    /// Active Game Genie patches as `(address, value, compare)`.
+    pub genie: Vec<(u16, u8, Option<u8>)>,
+    /// CPU RAM values rewritten every frame as `(address, value)`.
+    pub frozen_ram: Vec<(u16, u8)>,
     /// Set for cartridges with expansion audio (MMC5, VRC6).
     expansion_audio: bool,
     /// PAL runs the PPU at 3.2 dots per CPU cycle instead of 3.
@@ -53,6 +57,8 @@ impl Bus {
             cart,
             controllers: [Controller::new(), Controller::new()],
             open_bus: 0,
+            genie: Vec::new(),
+            frozen_ram: Vec::new(),
             stall_cycles: 0,
         }
     }
@@ -141,7 +147,18 @@ impl CpuBus for Bus {
             0x4016 => self.controllers[0].read(),
             0x4017 => self.controllers[1].read(),
             0x4000..=0x4014 | 0x4018..=0x401F => self.open_bus,
-            0x4020..=0xFFFF => self.cart.borrow_mut().cpu_read(addr),
+            0x4020..=0xFFFF => {
+                let mut value = self.cart.borrow_mut().cpu_read(addr);
+                if addr >= 0x8000 {
+                    for &(target, patch, compare) in &self.genie {
+                        if target == addr && (compare.is_none() || compare == Some(value)) {
+                            value = patch;
+                            break;
+                        }
+                    }
+                }
+                value
+            }
         };
         self.open_bus = value;
         value

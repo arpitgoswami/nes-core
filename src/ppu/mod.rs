@@ -112,6 +112,23 @@ impl Ppu {
         }
     }
 
+    /// Dot at which pattern-table address line A12 rises during a scanline. That
+    /// edge is what clocks MMC3-style IRQ counters. With sprites at `$1000` it
+    /// happens when sprite tiles are fetched (dot 260); with the background at
+    /// `$1000` and sprites at `$0000` it happens when the next line's background
+    /// tiles are prefetched (dot 324).
+    fn a12_rise_dot(&self) -> u16 {
+        let ctrl = self.state.ctrl;
+        let background_high = ctrl & 0x10 != 0;
+        // 8x16 sprites pick their table per tile, and unused slots fetch from `$1000`.
+        let sprites_high = ctrl & 0x08 != 0 || ctrl & 0x20 != 0;
+        if background_high && !sprites_high {
+            324
+        } else {
+            260
+        }
+    }
+
     pub fn rendering_enabled(&self) -> bool {
         self.state.mask & 0x18 != 0
     }
@@ -290,7 +307,7 @@ impl Ppu {
             self.state.v = (self.state.v & !0x7BE0) | (self.state.t & 0x7BE0);
         }
 
-        if rendering && (scanline < 240 || scanline == pre_render) && dot == 260 {
+        if rendering && (scanline < 240 || scanline == pre_render) && dot == self.a12_rise_dot() {
             self.cart.borrow_mut().on_scanline();
         }
 

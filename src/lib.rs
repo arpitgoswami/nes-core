@@ -8,6 +8,7 @@
 pub mod apu;
 pub mod bus;
 pub mod cartridge;
+pub mod cheats;
 pub mod controller;
 pub mod cpu;
 pub mod emulator;

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::apu::DEFAULT_SAMPLE_RATE;
 use crate::bus::Bus;
 use crate::cartridge::Cartridge;
+use crate::cheats::CheatKind;
 use crate::controller::Button;
 use crate::cpu::Cpu;
 
@@ -66,7 +67,36 @@ impl Emulator {
     }
 
     /// Runs one full video frame. Returns false if the core hit its cycle guard.
+    /// Replaces the active cheats. Game Genie codes patch ROM reads at once and
+    /// RAM codes are rewritten every frame.
+    pub fn set_cheats(&mut self, cheats: &[CheatKind]) {
+        self.bus.genie.clear();
+        self.bus.frozen_ram.clear();
+        for cheat in cheats {
+            match *cheat {
+                CheatKind::GameGenie {
+                    addr,
+                    value,
+                    compare,
+                } => self.bus.genie.push((addr, value, compare)),
+                CheatKind::Ram { addr, value } => self.bus.frozen_ram.push((addr, value)),
+            }
+        }
+    }
+
+    /// CPU RAM (`$0000-$07FF`), for memory searches.
+    pub fn ram(&self) -> &[u8] {
+        &self.bus.ram
+    }
+
+    fn apply_frozen_ram(&mut self) {
+        for &(addr, value) in &self.bus.frozen_ram {
+            self.bus.ram[usize::from(addr) & 0x07FF] = value;
+        }
+    }
+
     pub fn run_frame(&mut self) -> bool {
+        self.apply_frozen_ram();
         self.bus.ppu.frame_complete = false;
         let mut cycles = 0u32;
         while !self.bus.ppu.frame_complete {
@@ -79,6 +109,7 @@ impl Emulator {
             }
         }
         self.cycles_this_frame = cycles;
+        self.apply_frozen_ram();
         self.frame_count += 1;
         self.framebuffer.copy_from_slice(&self.bus.ppu.framebuffer);
         true

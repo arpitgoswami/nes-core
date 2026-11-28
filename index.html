@@ -304,10 +304,10 @@ footer li a:hover{color:var(--fg)}
     <p class="hero-sub reveal delay2">An independent, open-source NES and Famicom emulator written in Rust. CPU, PPU, APU, memory bus, controllers, cartridge parsing and mappers - all implemented in this repository. No mocks, no wrappers around another emulator.</p>
     <div class="hero-meta reveal delay3">
       <span class="chip ok"><span class="b"></span>v0.5.0 on main</span>
-      <span class="chip ok"><span class="b"></span>90 tests passing</span>
+      <span class="chip ok"><span class="b"></span>102 tests passing</span>
       <span class="chip ok"><span class="b"></span>CI green</span>
       <span class="chip ok"><span class="b"></span>73 mappers</span>
-      <span class="chip no"><span class="b"></span>Gamepad pending</span>
+      <span class="chip ok"><span class="b"></span>Gamepad and cheats</span>
     </div>
     <div class="hero-actions reveal delay3">
       <a class="btn primary magnetic hover" href="#release">Download release <span class="arrow">-></span></a>
@@ -337,7 +337,7 @@ footer li a:hover{color:var(--fg)}
     </div>
     <div class="prog-copy">
       <h3>Emulation works end to end. Accuracy is the open work.</h3>
-      <p>Levels 1 to 6 are closed: a ROM parses, the 6502 executes, the PPU draws, the APU mixes, the desktop app runs, and 73 mapper ids switch banks. 90 tests cover that surface and CI is green on them.</p>
+      <p>Levels 1 to 6 are closed: a ROM parses, the 6502 executes, the PPU draws, the APU mixes, the desktop app runs, and 73 mapper ids switch banks. 102 tests cover that surface and CI is green on them.</p>
       <p>Level 7 is timing accuracy. NTSC and PAL frame timing and the scroll pipeline are correct, but the PPU still composes a scanline in one step and MMC3 clocks its IRQ per rendered line instead of from an A12 watch. Levels 8 to 10 are input, compatibility testing and a real release.</p>
       <div class="seg" aria-hidden="true">
         <i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="doing"></i><i></i><i></i><i></i>
@@ -354,7 +354,7 @@ footer li a:hover{color:var(--fg)}
     <div class="lvl reveal"><div class="n done">05</div><div><h4>Desktop app <span class="tag done">Closed</span></h4><p>Library, game view, settings, rebindable keys, achievements and 10 save-state slots per ROM in a versioned JSON format.</p></div></div>
     <div class="lvl reveal"><div class="n done">06</div><div><h4>Mapper breadth <span class="tag done">Closed</span></h4><p>73 mapper ids: 16 hand-written boards including MMC3, MMC5, VRC6 and TxSROM, plus 57 more through a shared extra-board engine, multicarts included.</p></div></div>
     <div class="lvl reveal"><div class="n doing">07</div><div><h4>Timing accuracy <span class="tag doing">In progress</span></h4><p>NTSC and PAL frame timing are right and the scroll pipeline was fixed after 0.5.0. Missing: per-dot PPU output and an exact MMC3 A12 IRQ filter.</p></div></div>
-    <div class="lvl reveal"><div class="n">08</div><div><h4>Input and packaging <span class="tag">Not started</span></h4><p>Gamepad support, macOS and Linux builds, and a published v0.5.0 tag. The newest packaged binary is still the v0.3.0 Windows zip.</p></div></div>
+    <div class="lvl reveal"><div class="n">08</div><div><h4>Input and packaging <span class="tag">Not started</span></h4><p>Gamepad input is done. macOS and Linux builds and a published v0.5.0 tag remain. The newest packaged binary is still the v0.3.0 Windows zip.</p></div></div>
     <div class="lvl reveal"><div class="n">09</div><div><h4>Compatibility <span class="tag">Not started</span></h4><p>Run a broad, legally redistributable ROM library and fix what breaks. No commercial game has been validated yet.</p></div></div>
     <div class="lvl reveal"><div class="n">10</div><div><h4>v1.0 <span class="tag">Not started</span></h4><p>Per-dot PPU, rewind, netplay, NSF playback, builds for every platform, and a published compatibility table behind the claim.</p></div></div>
     <div class="lvl" aria-hidden="true"></div>
@@ -369,7 +369,7 @@ footer li a:hover{color:var(--fg)}
     <p class="sec-desc reveal">Conservative counts. "Implemented" means the code exists and is covered by the tests in tests/.</p>
   </div>
   <div class="stats">
-    <div class="stat"><div class="num" data-target="90">90</div><div class="label">Tests passing</div><div class="note">33 cartridge, 33 mapper, 12 CPU, 5 emulator, 3 PPU, 3 audio, 1 controls</div></div>
+    <div class="stat"><div class="num" data-target="102">102</div><div class="label">Tests passing</div><div class="note">33 cartridge, 33 mapper, 12 CPU, 5 emulator, 3 PPU, 3 audio, 1 controls, 7 cheats, 5 gamepad</div></div>
     <div class="stat"><div class="num" data-target="73">73</div><div class="label">Mappers supported</div><div class="note">16 core boards plus 57 extra boards</div></div>
     <div class="stat"><div class="num" data-target="5">5</div><div class="label">Milestones shipped</div><div class="note">0.1.0 to 0.5.0</div></div>
     <div class="stat"><div class="num" data-target="44100">44,100</div><div class="label">Audio rate (Hz)</div><div class="note">Non-linear mixer at 44.1 kHz</div></div>
@@ -464,7 +464,7 @@ footer li a:hover{color:var(--fg)}
         <li>57 more mapper ids behind a shared extra-board engine, 73 in total</li>
         <li>MMC1 and MMC3 banking fixes</li>
         <li>TxSROM 118 and address-latch multicarts among the extra boards</li>
-        <li>90 tests passing, still no v0.5.0 tag or binary</li>
+        <li>102 tests passing, still no v0.5.0 tag or binary</li>
       </ul>
     </div>
   </div>
@@ -489,7 +489,8 @@ footer li a:hover{color:var(--fg)}
     <div class="feat reveal"><div class="row"><h3>Save states</h3><span class="badge ok">Implemented</span></div><p>Versioned JSON format, ROM fingerprint check, 10 slots per ROM, atomic writes.</p></div>
     <div class="feat reveal"><div class="row"><h3>Settings and library</h3><span class="badge ok">Implemented</span></div><p>Persisted in the per-user configuration directory.</p></div>
     <div class="feat reveal"><div class="row"><h3>GUI</h3><span class="badge ok">Implemented</span></div><p>Dark desktop UI with library, game view, settings, save states, achievements, about.</p></div>
-    <div class="feat reveal"><div class="row"><h3>Gamepad input</h3><span class="badge no">Not implemented</span></div><p>Keyboard only in this build.</p></div>
+    <div class="feat reveal"><div class="row"><h3>Gamepad input</h3><span class="badge ok">Implemented</span></div><p>Up to two controllers through gilrs: D-pad or left stick, menu navigation, bumpers switch tabs. Button layout is fixed in this build.</p></div>
+    <div class="feat reveal"><div class="row"><h3>Cheats</h3><span class="badge ok">Implemented</span></div><p>Game Genie codes, RAM freeze codes and a memory search to find lives or invincibility in any game. Saved per game.</p></div>
     <div class="feat reveal"><div class="row"><h3>PAL timing</h3><span class="badge ok">Implemented</span></div><p>Header-detected PAL runs 312 scanlines at 3.2 dots per CPU cycle and 50.007 Hz.</p></div>
     <div class="feat reveal"><div class="row"><h3>Rewind, netplay, NSF</h3><span class="badge no">Not implemented</span></div><p>On the roadmap.</p></div>
   </div>
@@ -666,7 +667,7 @@ footer li a:hover{color:var(--fg)}
     <div class="ci">
       <div class="row"><span class="k">cargo fmt --check</span><span class="v ok">PASS</span></div>
       <div class="row"><span class="k">cargo clippy -D warnings</span><span class="v ok">PASS</span></div>
-      <div class="row"><span class="k">cargo test --all-targets</span><span class="v ok">90 TESTS</span></div>
+      <div class="row"><span class="k">cargo test --all-targets</span><span class="v ok">102 TESTS</span></div>
       <div class="row"><span class="k">CI workflow</span><span class="v ok">GREEN</span></div>
       <div class="row"><span class="k">Windows release build</span><span class="v ok">UPLOADED</span></div>
       <div class="row"><span class="k">GUI launched</span><span class="v">NOT VERIFIED</span></div>
@@ -684,7 +685,7 @@ footer li a:hover{color:var(--fg)}
   </div>
   <div class="release">
     <div>
-      <div class="rel-head"><span class="badge ok now">Current milestone</span><span class="chip ok" style="padding:6px 14px;font-size:11px"><span class="b"></span>90 tests passing</span></div>
+      <div class="rel-head"><span class="badge ok now">Current milestone</span><span class="chip ok" style="padding:6px 14px;font-size:11px"><span class="b"></span>102 tests passing</span></div>
       <span class="rel-ver">v0.5.0</span>
       <p>MMC5 fill-mode nametables, VRC6 CHR banking modes and cycle-counting IRQs, Quattro mapper 232 and PAL timing, plus the PPU scroll fix, 57 more mappers and the UI refresh that landed on main after the milestone. CI is green on all 90 tests.</p>
       <div class="rel-actions">
@@ -696,7 +697,7 @@ footer li a:hover{color:var(--fg)}
     <div class="meta">
       <div class="r"><span class="k">Version in Cargo.toml</span><span class="v">0.5.0</span></div>
       <div class="r"><span class="k">Milestone date</span><span class="v">2026-11-27</span></div>
-      <div class="r"><span class="k">Tests passing</span><span class="v">90</span></div>
+      <div class="r"><span class="k">Tests passing</span><span class="v">102</span></div>
       <div class="r"><span class="k">v0.5.0 tag</span><span class="v pending">NOT PUBLISHED</span></div>
       <div class="r"><span class="k">v0.5.0 binary</span><span class="v pending">NOT PUBLISHED</span></div>
       <div class="r"><span class="k">Last packaged build</span><span class="v">v0.3.0 WINDOWS ZIP</span></div>
@@ -716,7 +717,7 @@ footer li a:hover{color:var(--fg)}
   <div class="roadmap">
     <div class="road-item reveal"><span class="dot"></span>More mappers: 18, 19, 64, 67, 118, 119, 210, multicarts</div>
     <div class="road-item reveal"><span class="dot"></span>Per-dot PPU rendering for exact raster effects</div>
-    <div class="road-item reveal"><span class="dot"></span>Gamepad support via SDL or gilrs</div>
+    <div class="road-item reveal"><span class="dot"></span>Rebindable gamepad buttons</div>
     <div class="road-item reveal"><span class="dot"></span>Configurable controller ports</div>
     <div class="road-item reveal"><span class="dot"></span>Dendy timing and PAL colour differences</div>
     <div class="road-item reveal"><span class="dot"></span>Rewind buffer and save-state thumbnails</div>
@@ -740,7 +741,7 @@ footer li a:hover{color:var(--fg)}
       <thead><tr><th>Area</th><th>Status</th><th>Notes</th></tr></thead>
       <tbody>
         <tr><td class="area">Per-dot mid-scanline PPU</td><td class="status no">Not working</td><td>PPU composes a scanline at once</td></tr>
-        <tr><td class="area">Gamepad input</td><td class="status no">Not working</td><td>Keyboard only</td></tr>
+        <tr><td class="area">Gamepad input</td><td class="status ok">Working</td><td>Up to two pads through gilrs; untested on hardware</td></tr>
         <tr><td class="area">Rewind buffer</td><td class="status no">Not working</td><td>On roadmap</td></tr>
         <tr><td class="area">NSF playback</td><td class="status no">Not working</td><td>On roadmap</td></tr>
         <tr><td class="area">Netplay</td><td class="status no">Not working</td><td>On roadmap</td></tr>
@@ -751,7 +752,7 @@ footer li a:hover{color:var(--fg)}
         <tr><td class="area">Quattro Aladdin submapper</td><td class="status partial">Partial</td><td>Outer bits ignored</td></tr>
         <tr><td class="area">GUI runtime</td><td class="status partial">Unverified</td><td>Compiled, not launched in headless VM</td></tr>
         <tr><td class="area">Audio output</td><td class="status partial">Unverified</td><td>Not heard in headless VM</td></tr>
-        <tr><td class="area">Core emulation</td><td class="status ok">Working</td><td>90 tests pass, CI green</td></tr>
+        <tr><td class="area">Core emulation</td><td class="status ok">Working</td><td>102 tests pass, CI green</td></tr>
         <tr><td class="area">Save states</td><td class="status ok">Working</td><td>Versioned, fingerprinted</td></tr>
         <tr><td class="area">PAL timing</td><td class="status ok">Working</td><td>Header detected</td></tr>
         <tr><td class="area">Expansion audio</td><td class="status ok">Working</td><td>MMC5 and VRC6</td></tr>

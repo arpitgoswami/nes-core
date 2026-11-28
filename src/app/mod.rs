@@ -2,6 +2,7 @@
 
 mod achievements;
 mod artwork;
+mod gamepad;
 mod theme;
 
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use eframe::egui;
 use egui::{Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke, Vec2};
 
 use nes_core::cartridge::Cartridge;
+use nes_core::cheats::{parse_code, Cheat, CheatKind, MemorySearch, SearchFilter};
 use nes_core::controller::Button;
 use nes_core::emulator::Emulator;
 use nes_core::save_state;
@@ -19,6 +21,7 @@ use nes_core::settings::{config_dir, state_dir, LibraryEntry, Settings};
 use crate::audio::{AudioOutput, SAMPLE_RATE};
 use achievements::ACHIEVEMENTS;
 use artwork::ArtworkCache;
+use gamepad::{Nav, Pads};
 use theme::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -32,6 +35,7 @@ enum View {
     Achievements,
     About,
     Game,
+    Cheats,
 }
 
 impl View {
@@ -44,6 +48,7 @@ impl View {
             View::Achievements => "Achievements",
             View::About => "About",
             View::Game => "Now Playing",
+            View::Cheats => "Cheats",
         }
     }
 }
@@ -85,6 +90,15 @@ pub struct NesApp {
     last_settings_save: Instant,
     /// Index of the game tile highlighted on the home screen.
     library_focus: usize,
+    /// Set when a controller moved the focus, so the shelf scrolls to it.
+    focus_scroll: bool,
+    pads: Pads,
+    cheat_name: String,
+    cheat_code: String,
+    cheat_error: Option<String>,
+    search: MemorySearch,
+    search_value: String,
+    freeze_value: String,
 }
 
 impl NesApp {
@@ -108,6 +122,14 @@ impl NesApp {
             settings_dirty: false,
             last_settings_save: Instant::now(),
             library_focus: 0,
+            focus_scroll: false,
+            pads: Pads::new(),
+            cheat_name: String::new(),
+            cheat_code: String::new(),
+            cheat_error: None,
+            search: MemorySearch::default(),
+            search_value: String::new(),
+            freeze_value: String::new(),
         }
     }
 
@@ -168,6 +190,7 @@ impl NesApp {
                 emulator.set_volume(1.0);
                 emulator.set_muted(false);
                 self.audio.clear();
+                self.search.reset();
                 self.session = Some(Session {
                     emulator,
                     path,
@@ -185,6 +208,7 @@ impl NesApp {
                     audio: Vec::new(),
                     fast_forward: false,
                 });
+                self.apply_cheats();
                 self.view = View::Game;
                 self.unlock("first_boot");
                 self.settings_dirty = true;
@@ -375,7 +399,10 @@ impl NesApp {
                     .and_then(|name| egui::Key::from_name(name))
                     .map(|key| ctx.input(|i| i.key_down(key)))
                     .unwrap_or(false);
-                session.emulator.set_button(0, button, down);
+                let pad = self.pads.mask(0) & button.bit() != 0;
+                session.emulator.set_button(0, button, down || pad);
+                let pad_two = self.pads.mask(1) & button.bit() != 0;
+                session.emulator.set_button(1, button, pad_two);
             }
 
             session.accumulator += dt;
@@ -450,10 +477,327 @@ impl NesApp {
         self.session = Some(session);
     }
 
-    fn draw_topbar(&mut self, ui: &mut egui::Ui) {
+    fn handle_pad_nav(&mut self, navs: Vec<Nav>) {
+        for nav in navs {
+            let count = self.settings.library.len();
+            match (self.view, nav) {
+                (View::Game, Nav::Menu) => {
+                    if let Some(session) = self.session.as_mut() {
+                        session.paused = true;
+                    }
+                    self.view = View::Library;
+                }
+                (View::Game, _) => {}
+                (_, Nav::PrevTab) | (_, Nav::NextTab) => {
+                    let tabs = self.tabs();
+                    if let Some(index) = tabs.iter().position(|tab| *tab == self.view) {
+                        let next = if nav == Nav::NextTab {
+                            (index + 1) % tabs.len()
+                        } else {
+                            (index + tabs.len() - 1) % tabs.len()
+                        };
+                        self.view = tabs[next];
+                    }
+                }
+                (View::Library, Nav::Left) if self.library_focus > 0 => {
+                    self.library_focus -= 1;
+                    self.focus_scroll = true;
+                }
+                (View::Library, Nav::Right) if self.library_focus + 1 < count => {
+                    self.library_focus += 1;
+                    self.focus_scroll = true;
+                }
+                (View::Library, Nav::Confirm) => {
+                    if let Some(entry) = self.settings.library.get(self.library_focus) {
+                        let path = entry.path.clone();
+                        self.play_entry(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Pushes the enabled cheats for the running game into the emulator.
+    fn apply_cheats(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let key = session.emulator.rom_id.to_string();
+        let kinds: Vec<CheatKind> = self
+            .settings
+            .cheats
+            .get(&key)
+            .map(|cheats| {
+                cheats
+                    .iter()
+                    .filter(|cheat| cheat.enabled)
+                    .filter_map(|cheat| cheat.kind().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        session.emulator.set_cheats(&kinds);
+    }
+
+    fn add_cheat(&mut self, name: String, code: String) -> Result<(), String> {
+        let kind = parse_code(&code).map_err(|error| error.to_string())?;
+        // Store a tidy canonical spelling of the code.
+        let code = match kind {
+            CheatKind::Ram { addr, value } => format!("{addr:04X}:{value:02X}"),
+            CheatKind::GameGenie { .. } => code
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect::<String>()
+                .to_uppercase(),
+        };
+        let Some(key) = self
+            .session
+            .as_ref()
+            .map(|session| session.emulator.rom_id.to_string())
+        else {
+            return Err("Start a game first.".into());
+        };
+        let name = if name.trim().is_empty() {
+            code.clone()
+        } else {
+            name.trim().to_string()
+        };
+        self.settings.cheats.entry(key).or_default().push(Cheat {
+            name,
+            code,
+            enabled: true,
+        });
+        self.settings_dirty = true;
+        self.apply_cheats();
+        Ok(())
+    }
+
+    fn draw_cheats(&mut self, ui: &mut egui::Ui) {
+        self.page(ui, "Cheats", |this, ui| this.cheats_body(ui));
+    }
+
+    fn cheats_body(&mut self, ui: &mut egui::Ui) {
+        let Some(key) = self
+            .session
+            .as_ref()
+            .map(|session| session.emulator.rom_id.to_string())
+        else {
+            ui.label(RichText::new("Start a game to use cheats.").color(MUTED));
+            return;
+        };
+        ui.label(
+            RichText::new(
+                "Game Genie codes such as SXIOPO patch the game. RAM codes such as 0075:09 \
+                 hold a value in memory every frame (infinite lives, invincibility and so on). \
+                 Not sure which code? Use the memory search below to find it in any game.",
+            )
+            .size(13.0)
+            .color(MUTED),
+        );
+        ui.add_space(14.0);
+
+        // Add a cheat.
+        let card = egui::Frame::default()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(RADIUS)
+            .inner_margin(egui::Margin::same(18));
+        card.show(ui, |ui| {
+            ui.label(
+                RichText::new("Add a cheat")
+                    .font(semibold(16.0))
+                    .color(TEXT),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cheat_name)
+                        .hint_text("Name (optional)")
+                        .desired_width(200.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cheat_code)
+                        .hint_text("SXIOPO or 0075:09")
+                        .desired_width(200.0),
+                );
+                if ui.add(accent_button("Add")).clicked() {
+                    let name = std::mem::take(&mut self.cheat_name);
+                    let code = self.cheat_code.clone();
+                    match self.add_cheat(name, code) {
+                        Ok(()) => {
+                            self.cheat_code.clear();
+                            self.cheat_error = None;
+                        }
+                        Err(message) => self.cheat_error = Some(message),
+                    }
+                }
+            });
+            if let Some(error) = &self.cheat_error {
+                ui.label(
+                    RichText::new(error)
+                        .size(12.0)
+                        .color(Color32::from_rgb(255, 120, 120)),
+                );
+            }
+        });
+        ui.add_space(14.0);
+
+        // Existing cheats.
+        let cheats = self.settings.cheats.get(&key).cloned().unwrap_or_default();
+        let mut toggle: Option<(usize, bool)> = None;
+        let mut remove: Option<usize> = None;
+        card.show(ui, |ui| {
+            ui.label(
+                RichText::new("Your cheats")
+                    .font(semibold(16.0))
+                    .color(TEXT),
+            );
+            ui.add_space(8.0);
+            if cheats.is_empty() {
+                ui.label(
+                    RichText::new("No cheats for this game yet.")
+                        .size(13.0)
+                        .color(MUTED),
+                );
+            }
+            for (index, cheat) in cheats.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let mut enabled = cheat.enabled;
+                    if ui.checkbox(&mut enabled, "").changed() {
+                        toggle = Some((index, enabled));
+                    }
+                    ui.label(RichText::new(&cheat.name).size(14.0).color(TEXT));
+                    ui.label(
+                        RichText::new(&cheat.code)
+                            .monospace()
+                            .size(12.0)
+                            .color(ACCENT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(ghost_button("Remove")).clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                });
+            }
+        });
+        if toggle.is_some() || remove.is_some() {
+            if let Some(list) = self.settings.cheats.get_mut(&key) {
+                if let Some((index, enabled)) = toggle {
+                    if let Some(cheat) = list.get_mut(index) {
+                        cheat.enabled = enabled;
+                    }
+                }
+                if let Some(index) = remove.filter(|index| *index < list.len()) {
+                    list.remove(index);
+                }
+            }
+            self.settings_dirty = true;
+            self.apply_cheats();
+        }
+        ui.add_space(14.0);
+
+        self.memory_search_card(ui, card);
+    }
+
+    fn memory_search_card(&mut self, ui: &mut egui::Ui, card: egui::Frame) {
+        let ram: Vec<u8> = self
+            .session
+            .as_ref()
+            .map(|session| session.emulator.ram().to_vec())
+            .unwrap_or_default();
+        let mut freeze: Option<(u16, u8)> = None;
+        card.show(ui, |ui| {
+            ui.label(
+                RichText::new("Memory search")
+                    .font(semibold(16.0))
+                    .color(TEXT),
+            );
+            ui.label(
+                RichText::new(
+                    "Find a value, like your number of lives. Press Start, play until the \
+                     value changes, type the new number and press Equals. Repeat until only \
+                     a few addresses are left, then freeze one.",
+                )
+                .size(12.0)
+                .color(MUTED),
+            );
+            ui.add_space(8.0);
+            let typed = self.search_value.trim().parse::<u8>().ok();
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(ghost_button("Start new search")).clicked() {
+                    self.search.start(&ram);
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_value)
+                        .hint_text("value 0-255")
+                        .desired_width(110.0),
+                );
+                let active = self.search.is_active();
+                let filters = [
+                    ("Equals", typed.map(SearchFilter::Equal)),
+                    ("Not equal", typed.map(SearchFilter::NotEqual)),
+                    ("Increased", Some(SearchFilter::Increased)),
+                    ("Decreased", Some(SearchFilter::Decreased)),
+                    ("Changed", Some(SearchFilter::Changed)),
+                    ("Unchanged", Some(SearchFilter::Unchanged)),
+                ];
+                for (label, filter) in filters {
+                    let enabled = active && filter.is_some();
+                    if ui.add_enabled(enabled, ghost_button(label)).clicked() {
+                        if let Some(filter) = filter {
+                            self.search.narrow(&ram, filter);
+                        }
+                    }
+                }
+            });
+            if self.search.is_active() {
+                let candidates = self.search.candidates().to_vec();
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("{} addresses match", candidates.len()))
+                        .size(13.0)
+                        .color(TEXT),
+                );
+                if candidates.len() <= 20 && !candidates.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Freeze at").size(12.0).color(MUTED));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.freeze_value)
+                                .hint_text("current")
+                                .desired_width(70.0),
+                        );
+                    });
+                    let forced = self.freeze_value.trim().parse::<u8>().ok();
+                    for addr in candidates {
+                        let current = ram.get(usize::from(addr)).copied().unwrap_or(0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("${addr:04X} = {current}"))
+                                    .monospace()
+                                    .size(13.0)
+                                    .color(TEXT),
+                            );
+                            if ui.add(ghost_button("Freeze")).clicked() {
+                                freeze = Some((addr, forced.unwrap_or(current)));
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        if let Some((addr, value)) = freeze {
+            let code = format!("{addr:04X}:{value:02X}");
+            let _ = self.add_cheat(format!("RAM ${addr:04X}"), code);
+        }
+    }
+
+    /// The tabs shown in the top bar, in order.
+    fn tabs(&self) -> Vec<View> {
         let mut tabs = vec![View::Library, View::LoadRom];
         if self.session.is_some() {
             tabs.push(View::Game);
+            tabs.push(View::Cheats);
         }
         tabs.extend([
             View::SaveStates,
@@ -461,6 +805,16 @@ impl NesApp {
             View::Settings,
             View::About,
         ]);
+        tabs
+    }
+
+    fn draw_topbar(&mut self, ui: &mut egui::Ui) {
+        let tabs = self.tabs();
+        let pad_text = match self.pads.connected() {
+            0 => String::new(),
+            1 => "1 controller   ·   ".to_string(),
+            n => format!("{n} controllers   ·   "),
+        };
         let audio_text = if !self.audio.is_active() {
             "No audio device".to_string()
         } else if self.settings.muted {
@@ -503,7 +857,7 @@ impl NesApp {
                 painter.text(
                     egui::pos2(rect.right() - 28.0, middle),
                     Align2::RIGHT_CENTER,
-                    format!("{audio_text}   ·   v{VERSION}"),
+                    format!("{pad_text}{audio_text}   ·   v{VERSION}"),
                     FontId::proportional(12.0),
                     MUTED,
                 );
@@ -570,6 +924,7 @@ impl NesApp {
             View::SaveStates => self.draw_save_states(ui),
             View::Achievements => self.draw_achievements(ui),
             View::About => self.draw_about(ui),
+            View::Cheats => self.draw_cheats(ui),
         }
     }
 
@@ -594,7 +949,14 @@ impl NesApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                paint_backdrop(ui.painter(), ui.max_rect());
+                let target = self
+                    .settings
+                    .library
+                    .get(self.library_focus)
+                    .map(|entry| artwork::accent_for(entry.rom_id))
+                    .unwrap_or(Color32::from_rgb(40, 110, 255));
+                let tint = animated_tint(ui.ctx(), target);
+                paint_backdrop_tinted(ui.painter(), ui.max_rect(), tint);
                 egui::Frame::NONE
                     .inner_margin(egui::Margin::symmetric(48, 28))
                     .show(ui, |ui| {
@@ -644,7 +1006,7 @@ impl NesApp {
         self.library_focus = self.library_focus.min(count.saturating_sub(1));
 
         // Keyboard navigation: arrows or A/D move, Enter plays.
-        let mut moved_by_key = false;
+        let mut moved_by_key = std::mem::take(&mut self.focus_scroll);
         let mut confirm = false;
         if count > 0 {
             let (left, right, enter) = ui.input(|i| {
@@ -748,7 +1110,12 @@ impl NesApp {
                         if focused && moved_by_key {
                             ui.scroll_to_rect(slot_rect, Some(Align::Center));
                         }
-                        paint_game_tile(ui, slot_rect, entry, texture, focused);
+                        let focus = ui.ctx().animate_bool_with_time(
+                            ui.scope_id().with(("tile-focus", index)),
+                            focused,
+                            0.14,
+                        );
+                        paint_game_tile(ui, slot_rect, entry, texture, focus);
                         if response.clicked() {
                             self.library_focus = index;
                             play = Some(entry.path.clone());
@@ -763,11 +1130,20 @@ impl NesApp {
                 });
             });
 
-        ui.add_space(10.0);
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            hint_chip(ui, "A  D", "Browse");
+            hint_chip(ui, "Enter", "Play");
+            if self.pads.connected() > 0 {
+                hint_chip(ui, "D-pad", "Browse");
+                hint_chip(ui, "Bottom button", "Play");
+                hint_chip(ui, "Bumpers", "Switch tabs");
+            }
+        });
+        ui.add_space(8.0);
         ui.label(
             RichText::new(
-                "NES Core ships with no ROMs or artwork. Only add games you are allowed to use.   \
-                 Arrow keys or A/D to browse · Enter to play",
+                "NES Core ships with no ROMs or artwork. Only add games you are allowed to use.",
             )
             .size(11.0)
             .color(MUTED),
@@ -1084,8 +1460,13 @@ impl NesApp {
                         );
                         ui.label(
                             RichText::new(format!(
-                                "{} frames · P1 keyboard",
-                                session.emulator.frame_count
+                                "{} frames · {}",
+                                session.emulator.frame_count,
+                                match self.pads.connected() {
+                                    0 => "P1 keyboard".to_string(),
+                                    1 => "P1 keyboard + gamepad".to_string(),
+                                    _ => "P1 keyboard + gamepad · P2 gamepad".to_string(),
+                                }
                             ))
                             .size(12.0)
                             .color(MUTED),
@@ -1237,10 +1618,31 @@ impl NesApp {
                                 }
                             });
                         ui.add_space(8.0);
+                        ui.separator();
+                        let names = this.pads.names();
+                        if names.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "No controller detected. Plug in or pair a gamepad and \
+                                     it works right away.",
+                                )
+                                .size(12.0)
+                                .color(MUTED),
+                            );
+                        } else {
+                            for (index, name) in names.iter().take(2).enumerate() {
+                                ui.label(
+                                    RichText::new(format!("Player {}: {}", index + 1, name))
+                                        .size(12.0)
+                                        .color(ACCENT),
+                                );
+                            }
+                        }
                         ui.label(
                             RichText::new(
-                                "Gamepad support is not implemented in this build. \
-                                 Player 1 is driven by the keyboard.",
+                                "Gamepad: D-pad or left stick to move, right face button = A, \
+                                 bottom face button = B, Start and Select as labelled. Bumpers \
+                                 switch tabs and the Home button returns to the library.",
                             )
                             .size(11.0)
                             .color(MUTED),
@@ -1567,6 +1969,9 @@ impl eframe::App for NesApp {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
         self.handle_dropped_files(&ctx);
+        self.pads.poll();
+        let navs = self.pads.take_nav();
+        self.handle_pad_nav(navs);
         self.pump(&ctx);
 
         let hide_chrome = self.settings.fullscreen && self.view == View::Game;
@@ -1594,7 +1999,8 @@ impl eframe::App for NesApp {
                 ctx.request_repaint_after(Duration::from_secs_f64(wait));
             }
         } else {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            let idle = if self.pads.available() { 33 } else { 250 };
+            ctx.request_repaint_after(Duration::from_millis(idle));
         }
     }
 }
@@ -1662,18 +2068,15 @@ fn paint_game_tile(
     slot: egui::Rect,
     entry: &LibraryEntry,
     texture: Option<egui::TextureHandle>,
-    focused: bool,
+    focus: f32,
 ) {
     let painter = ui.painter_at(slot.expand(14.0));
-    let size = if focused {
-        Vec2::new(226.0, 268.0)
-    } else {
-        Vec2::new(198.0, 236.0)
-    };
+    let focused = focus > 0.5;
+    let size = Vec2::new(198.0 + 28.0 * focus, 236.0 + 32.0 * focus);
     let tile = egui::Rect::from_center_size(egui::pos2(slot.center().x, slot.top() + 150.0), size);
     let radius = egui::CornerRadius::same(18);
 
-    if focused {
+    if focus > 0.02 {
         for layer in 1..=6u8 {
             let grow = f32::from(layer) * 2.5;
             painter.rect_stroke(
@@ -1681,7 +2084,12 @@ fn paint_game_tile(
                 egui::CornerRadius::same(18 + layer * 2),
                 Stroke::new(
                     2.0,
-                    Color32::from_rgba_unmultiplied(70, 140, 255, 44 - layer * 6),
+                    Color32::from_rgba_unmultiplied(
+                        70,
+                        140,
+                        255,
+                        ((44 - layer * 6) as f32 * focus) as u8,
+                    ),
                 ),
                 egui::StrokeKind::Outside,
             );
@@ -1735,17 +2143,18 @@ fn paint_game_tile(
             Color32::from_white_alpha(150),
         );
     }
-    if !focused {
-        painter.rect_filled(tile, radius, Color32::from_black_alpha(70));
-    }
+    painter.rect_filled(
+        tile,
+        radius,
+        Color32::from_black_alpha((70.0 * (1.0 - focus)) as u8),
+    );
     painter.rect_stroke(
         tile,
         radius,
-        if focused {
-            Stroke::new(3.0, Color32::WHITE)
-        } else {
-            Stroke::new(1.0, Color32::from_white_alpha(24))
-        },
+        Stroke::new(
+            1.0 + 2.0 * focus,
+            Color32::from_white_alpha((24.0 + 231.0 * focus) as u8),
+        ),
         egui::StrokeKind::Inside,
     );
 
@@ -1760,6 +2169,39 @@ fn paint_game_tile(
         },
         if focused { TEXT } else { MUTED },
     );
+}
+
+/// Eases the backdrop tint towards `target` so it changes smoothly between games.
+fn animated_tint(ctx: &egui::Context, target: Color32) -> Color32 {
+    let channel = |name: &str, value: u8| {
+        ctx.animate_value_with_time(
+            egui::Id::NULL.with(("backdrop-tint", name)),
+            f32::from(value),
+            0.35,
+        )
+        .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(
+        channel("r", target.r()),
+        channel("g", target.g()),
+        channel("b", target.b()),
+    )
+}
+
+/// A small pill describing one input, like the hints along a console menu.
+fn hint_chip(ui: &mut egui::Ui, key: &str, action: &str) {
+    egui::Frame::NONE
+        .fill(Color32::from_white_alpha(14))
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(30)))
+        .corner_radius(PILL)
+        .inner_margin(egui::Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(key).font(semibold(12.0)).color(TEXT));
+                ui.label(RichText::new(action).size(12.0).color(MUTED));
+            });
+        });
 }
 
 fn paint_add_tile(ui: &mut egui::Ui, slot: egui::Rect, hovered: bool) {

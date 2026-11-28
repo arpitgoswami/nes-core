@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cheats::Cheat;
 use crate::controller::Button;
 
 /// Application data directory, e.g. `%APPDATA%\nes-core` on Windows.
@@ -44,6 +45,9 @@ pub struct AchievementRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+// Every field falls back to its default, so a settings file written by an
+// older version still loads instead of being discarded.
+#[serde(default)]
 pub struct Settings {
     pub volume: f32,
     pub muted: bool,
@@ -59,6 +63,8 @@ pub struct Settings {
     pub achievements: Vec<AchievementRecord>,
     pub total_play_seconds: f64,
     pub last_rom: Option<PathBuf>,
+    /// Cheats per game, keyed by the ROM id in decimal.
+    pub cheats: BTreeMap<String, Vec<Cheat>>,
 }
 
 /// Default bindings: WASD for the D-pad, K/J for A/B, Enter for Start and
@@ -115,6 +121,7 @@ impl Default for Settings {
             achievements: Vec::new(),
             total_play_seconds: 0.0,
             last_rom: None,
+            cheats: BTreeMap::new(),
         }
     }
 }
