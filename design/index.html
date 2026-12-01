@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NES Core – UI design</title>
+<style>
+:root{--bg:#040816;--bar:#050918;--panel:#0b122a;--card:#101a38;--line:#263664;--accent:#007aff;--text:#f4f7ff;--mute:#8c9bbe;--ok:#4cd964;--hue:215;--radius:14px;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+body{font:14px/1.5 Inter,system-ui,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(circle at 84% 8%,hsla(var(--hue),90%,55%,.22),transparent 45%),linear-gradient(180deg,hsl(var(--hue),55%,13%) 0,#060d26 55%,#03050e 100%);transition:background .4s}
+header{height:64px;background:var(--bar);border-bottom:1px solid #ffffff14;display:flex;align-items:center;gap:24px;padding:0 28px;position:sticky;top:0;z-index:5}
+.logo{font-size:22px;font-weight:700}.logo i{color:var(--accent);font-style:normal}
+nav{flex:1;display:flex;justify-content:center;gap:4px;flex-wrap:wrap}
+nav button{background:none;border:0;color:var(--mute);font:600 15px inherit;font-family:inherit;padding:8px 18px;border-radius:99px;cursor:pointer}
+nav button:hover,nav button.on{color:var(--text);background:#ffffff1c}
+nav button.on{background:#ffffff2e}
+.mut{color:var(--mute);font-size:12px}
+main{padding:28px 48px 48px;max-width:1400px;margin:auto}
+.page{display:none}.page.on{display:block}
+h1{font-size:34px;margin-bottom:14px}
+h2{font-size:16px;margin-bottom:8px}
+.btn{font:600 15px inherit;font-family:inherit;border-radius:99px;border:1px solid #ffffff2e;background:#ffffff12;color:var(--text);padding:9px 20px;cursor:pointer}
+.btn:hover{background:#ffffff24}
+.btn.main{background:#f4f7ff;color:#060c20;border-color:transparent}
+.btn.big{min-width:150px;height:46px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:14px}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.row.sp{justify-content:space-between}
+.mute-t{color:var(--mute);font-size:13px}
+input[type=text],input[type=number]{background:#05091a;border:1px solid var(--line);color:var(--text);border-radius:99px;padding:8px 16px;font:inherit;width:210px}
+.chip{display:inline-flex;gap:8px;background:#ffffff0e;border:1px solid #ffffff1e;border-radius:99px;padding:5px 12px;font-size:12px;color:var(--mute)}
+.chip b{color:var(--text)}
+/* home */
+.eyebrow{color:var(--accent);font-size:12px}
+#title{font-size:46px;font-weight:700;line-height:1.1;margin:4px 0}
+.shelf{display:flex;gap:6px;overflow-x:auto;padding:30px 0 10px}
+.tile{flex:none;width:250px;text-align:center;cursor:pointer;color:var(--mute)}
+.tile .art{width:198px;height:236px;margin:16px auto 14px;border-radius:18px;border:1px solid #ffffff3d;background:hsl(var(--h),45%,24%);display:grid;place-items:center;font-size:56px;font-weight:700;position:relative;overflow:hidden;filter:brightness(.72);transition:.15s}
+.tile .art::before{content:"";position:absolute;width:140px;height:140px;border-radius:50%;background:hsla(var(--h),60%,55%,.45)}
+.tile .art span{position:relative}
+.tile.on .art{width:226px;height:268px;margin:0 auto 14px;border:3px solid #fff;filter:none;box-shadow:0 0 22px 4px #3a82ff55}
+.tile.on{color:var(--text);font-weight:600}
+.tile.add .art{background:#ffffff10;filter:none;border-style:dashed;font-weight:400}
+.tile.add .art::before{display:none}
+.hints{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+/* game */
+.bar2{background:var(--panel);border-radius:var(--radius);padding:12px 16px;margin-bottom:12px}
+.stage{background:#000;border-radius:6px;aspect-ratio:8/7;max-height:62vh;margin:auto;display:block;position:relative;overflow:hidden;background-image:repeating-linear-gradient(90deg,#000 0 7%,#a82200 7% 14%,#58b800 14% 21%,#000 21% 28%,#666 28% 35%)}
+.paused{position:absolute;inset:0;background:#0009;display:none;place-items:center;font-size:24px;font-weight:700}
+.paused.on{display:grid}
+.status{display:flex;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--mute)}.status .ok{color:var(--ok)}
+#full{position:fixed;inset:0;background:#000;z-index:20;display:none;place-items:center;cursor:none}
+#full.on{display:grid}
+#full .stage{height:100vh;max-height:none;border-radius:0}
+/* lists */
+.item{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #ffffff10}
+.item:first-of-type{border-top:0}
+.item .grow{flex:1}
+.code{font:12px ui-monospace,Consolas,monospace;color:var(--accent)}
+.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.thumb{height:120px;border-radius:10px;background:#000 repeating-linear-gradient(90deg,#000 0 8%,#a82200 8% 16%,#58b800 16% 24%);margin-bottom:10px}
+.thumb.empty{background:#ffffff0a;display:grid;place-items:center;color:var(--mute)}
+.bar{height:8px;border-radius:9px;background:#ffffff1c;overflow:hidden;margin:8px 0 14px}.bar i{display:block;height:100%;width:25%;background:var(--accent)}
+.lock{opacity:.45}
+.drop{border:2px dashed #ffffff40;border-radius:var(--radius);padding:44px;text-align:center;margin-bottom:14px}
+table{width:100%;border-collapse:collapse}td{padding:7px 0;border-top:1px solid #ffffff10}
+input[type=range]{accent-color:var(--accent);width:240px}input[type=checkbox]{accent-color:var(--accent);width:17px;height:17px}
+a{color:var(--accent)}
+@media(max-width:800px){main{padding:20px}header{flex-wrap:wrap;height:auto;padding:12px}#title{font-size:32px}}
+</style>
+</head>
+<body>
+<header><div class="logo">NES <i>CORE</i></div><nav id="tabs"></nav><div class="mut">1 controller · Audio 70% · v0.5.0</div></header>
+<main>
+
+<section class="page on" id="games" data-tab="Games">
+  <div class="eyebrow" id="tag">FEATURED</div>
+  <div id="title">Super Demo Land</div>
+  <div class="mute-t" id="meta">Mapper 4 · MMC3 (4) · 60 min played</div>
+  <div class="row" style="margin-top:14px"><button class="btn main big" data-go="playing">Play</button><button class="btn" data-go="import">Add game</button><button class="btn">Remove</button></div>
+  <h2 style="margin-top:34px">Games</h2>
+  <div class="shelf" id="shelf"></div>
+  <div class="hints"><span class="chip"><b>A D</b> Browse</span><span class="chip"><b>Enter</b> Play</span><span class="chip"><b>D-pad</b> Browse</span><span class="chip"><b>Bottom button</b> Play</span><span class="chip"><b>Bumpers</b> Switch tabs</span></div>
+  <p class="mute-t" style="margin-top:8px;font-size:11px">NES Core ships with no ROMs or artwork. Only add games you are allowed to use.</p>
+</section>
+
+<section class="page" id="import" data-tab="Import">
+  <h1>Import</h1>
+  <div class="drop"><p style="font-size:18px;font-weight:600">Drop a .nes file here</p><p class="mute-t" style="margin:6px 0 14px">or pick one from your computer</p><button class="btn main">Choose file</button></div>
+  <div class="card"><h2>Supported mappers (73)</h2><p class="mute-t">0 NROM · 1 MMC1 · 2 UxROM · 3 CNROM · 4 MMC3 · 5 MMC5 · 7 AxROM · 9 MMC2 · 10 MMC4 · 11 Color Dreams · 13 CPROM · 16/159 Bandai · 18 Jaleco · 21/22/23/25 VRC2/4 · 24/26 VRC6 · 32 Irem · 33/48 Taito · 34 BNROM · 66 GxROM · 69 FME-7 · 71 Camerica · 73 VRC3 · 75 VRC1 · 85 VRC7 · 118 TxSROM · 206 DxROM · and more</p></div>
+</section>
+
+<section class="page" id="playing" data-tab="Now Playing">
+  <div class="bar2 row sp"><div class="row"><b style="font-size:16px">Super Demo Land</b><span class="chip">MMC3 (4)</span></div>
+    <div class="row"><button class="btn">Fast</button><button class="btn main" id="pause">Pause</button><button class="btn">Reset</button><button class="btn">Save</button><button class="btn">Load</button><button class="btn" id="fs">Fullscreen</button><button class="btn" data-go="games">Library</button></div></div>
+  <div class="stage" id="stage"><div class="paused" id="paused">PAUSED</div></div>
+  <div class="status"><span><span class="ok">Running</span> &nbsp; 60.1 fps &nbsp; 1204 frames · P1 keyboard + gamepad</span><span>Space pause · F2 reset · F5/F8 slots · F11 fullscreen · WASD move · K A · J B</span></div>
+</section>
+
+<section class="page" id="cheats" data-tab="Cheats">
+  <h1>Cheats</h1>
+  <p class="mute-t" style="margin-bottom:14px">Game Genie codes such as SXIOPO patch the game. RAM codes such as 0075:09 hold a value in memory every frame. Use the memory search to find one in any game.</p>
+  <div class="card"><h2>Add a cheat</h2><div class="row"><input type="text" placeholder="Name (optional)"><input type="text" placeholder="SXIOPO or 0075:09"><button class="btn main">Add</button></div></div>
+  <div class="card"><h2>Your cheats</h2>
+    <div class="item"><input type="checkbox" checked><span class="grow">Infinite lives</span><span class="code">0075:09</span><button class="btn">Remove</button></div>
+    <div class="item"><input type="checkbox"><span class="grow">Invincible</span><span class="code">SXIOPO</span><button class="btn">Remove</button></div></div>
+  <div class="card"><h2>Memory search</h2><p class="mute-t" style="margin-bottom:10px">Press Start, let a value change in play, type the new number and press Equals. Repeat until a few addresses remain, then freeze one.</p>
+    <div class="row"><button class="btn main">Start new search</button><input type="number" placeholder="value 0-255" style="width:120px"><button class="btn">Equals</button><button class="btn">Not equal</button><button class="btn">Increased</button><button class="btn">Decreased</button><button class="btn">Changed</button><button class="btn">Unchanged</button></div>
+    <p style="margin:12px 0 6px">3 addresses match</p>
+    <div class="item"><span class="code grow">$0075 = 3</span><button class="btn">Freeze</button></div><div class="item"><span class="code grow">$00A2 = 3</span><button class="btn">Freeze</button></div></div>
+</section>
+
+<section class="page" id="saves" data-tab="Save States">
+  <h1>Save States</h1>
+  <div class="slots">
+    <div class="card"><div class="thumb"></div><b>Slot 1</b><p class="mute-t">Today, 18:42</p><div class="row" style="margin-top:10px"><button class="btn main">Load</button><button class="btn">Save</button></div></div>
+    <div class="card"><div class="thumb"></div><b>Slot 2</b><p class="mute-t">Yesterday, 21:10</p><div class="row" style="margin-top:10px"><button class="btn main">Load</button><button class="btn">Save</button></div></div>
+    <div class="card"><div class="thumb empty">Empty</div><b>Slot 3</b><p class="mute-t">No save yet</p><div class="row" style="margin-top:10px"><button class="btn">Save</button></div></div>
+    <div class="card"><div class="thumb empty">Empty</div><b>Slot 4</b><p class="mute-t">No save yet</p><div class="row" style="margin-top:10px"><button class="btn">Save</button></div></div>
+  </div>
+</section>
+
+<section class="page" id="achievements" data-tab="Achievements">
+  <h1>Achievements</h1>
+  <div class="card"><b>3 of 12 unlocked</b><div class="bar"><i></i></div>
+    <div class="item"><span class="grow"><b>Power on</b><br><span class="mute-t">Start your first game</span></span><span class="chip"><b>Unlocked</b></span></div>
+    <div class="item"><span class="grow"><b>Save point</b><br><span class="mute-t">Make a save state</span></span><span class="chip"><b>Unlocked</b></span></div>
+    <div class="item lock"><span class="grow"><b>Marathon</b><br><span class="mute-t">Play for one hour</span></span><span class="chip">Locked</span></div>
+    <div class="item lock"><span class="grow"><b>Cheat master</b><br><span class="mute-t">Use a cheat code</span></span><span class="chip">Locked</span></div></div>
+</section>
+
+<section class="page" id="settings" data-tab="Settings">
+  <h1>Settings</h1>
+  <div class="card"><h2>Audio</h2><div class="row"><label>Volume</label><input type="range" value="70"><label><input type="checkbox"> Mute</label></div></div>
+  <div class="card"><h2>Video</h2><div class="row"><label><input type="checkbox" checked> Pixel aspect 8:7</label><label><input type="checkbox"> Integer scaling</label><label><input type="checkbox" checked> VSync</label><label><input type="checkbox"> Show FPS</label></div></div>
+  <div class="card"><h2>Controls</h2><table>
+    <tr><td>Up</td><td><span class="chip"><b>W</b></span></td><td><button class="btn">Rebind</button></td></tr>
+    <tr><td>Down</td><td><span class="chip"><b>S</b></span></td><td><button class="btn">Rebind</button></td></tr>
+    <tr><td>Left</td><td><span class="chip"><b>A</b></span></td><td><button class="btn">Rebind</button></td></tr>
+    <tr><td>Right</td><td><span class="chip"><b>D</b></span></td><td><button class="btn">Rebind</button></td></tr>
+    <tr><td>A</td><td><span class="chip"><b>K</b></span></td><td><button class="btn">Rebind</button></td></tr>
+    <tr><td>B</td><td><span class="chip"><b>J</b></span></td><td><button class="btn">Rebind</button></td></tr>
+    <tr><td>Start</td><td><span class="chip"><b>Enter</b></span></td><td><button class="btn">Rebind</button></td></tr>
+    <tr><td>Select</td><td><span class="chip"><b>Backspace</b></span></td><td><button class="btn">Rebind</button></td></tr></table>
+    <button class="btn" style="margin-top:12px">Restore default keys</button>
+    <p style="margin-top:14px;color:var(--accent);font-size:12px">Player 1: Xbox Wireless Controller</p>
+    <p class="mute-t" style="font-size:11px">D-pad or left stick moves, right face button = A, bottom face button = B. Bumpers switch tabs, Home returns to the library.</p></div>
+</section>
+
+<section class="page" id="about" data-tab="About">
+  <h1>About</h1>
+  <div class="card"><h2 style="font-size:24px">NES Core</h2><p class="mute-t">Version 0.5.0 · MIT licensed</p>
+    <p style="margin:14px 0">An independent, open-source emulator for the Nintendo Entertainment System / Famicom, written in Rust. Not affiliated with, endorsed by, or licensed by Nintendo.</p>
+    <p class="mute-t">No ROMs, BIOS files or commercial artwork are distributed with NES Core.</p><p style="margin-top:10px"><a href="https://github.com/arpitgoswami/nes-core">github.com/arpitgoswami/nes-core</a></p></div>
+</section>
+
+</main>
+<div id="full"><div class="stage"></div></div>
+
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const games=[["Super Demo Land",330,4,"MMC3 (4)"],["Pixel Quest",50,0,"NROM (0)"],["Test Pattern",140,1,"MMC1 (1)"],["Blaster Master Demo",205,5,"MMC5 (5)"]];
+let focus=0;
+function show(id){$$(".page").forEach(p=>p.classList.toggle("on",p.id===id));$$("#tabs button").forEach(b=>b.classList.toggle("on",b.dataset.go===id));history.replaceState(null,"","#"+id);scrollTo(0,0)}
+$("#tabs").innerHTML=$$(".page").map(p=>`<button data-go="${p.id}">${p.dataset.tab}</button>`).join("");
+document.addEventListener("click",e=>{const g=e.target.closest("[data-go]");if(g)show(g.dataset.go)});
+function draw(){$("#shelf").innerHTML=games.map((g,i)=>`<div class="tile${i===focus?" on":""}" data-i="${i}" style="--h:${g[1]}"><div class="art"><span>${g[0][0]}</span></div>${g[0]}</div>`).join("")+`<div class="tile add" data-go="import" style="--h:215"><div class="art"><span>+</span></div>Add game</div>`;
+ const g=games[focus];$("#title").textContent=g[0];$("#meta").textContent=`Mapper ${g[2]} · ${g[3]} · ${60*(focus+1)} min played`;document.body.style.setProperty("--hue",g[1])}
+$("#shelf").addEventListener("click",e=>{const t=e.target.closest(".tile[data-i]");if(t){focus=+t.dataset.i;draw()}});
+addEventListener("keydown",e=>{if(e.key==="Escape")$("#full").classList.remove("on");if($("#games").classList.contains("on")){if((e.key==="d"||e.key==="ArrowRight")&&focus<games.length-1){focus++;draw()}if((e.key==="a"||e.key==="ArrowLeft")&&focus>0){focus--;draw()}if(e.key==="Enter")show("playing")}if(e.key==="F11"){e.preventDefault();$("#full").classList.toggle("on")}});
+$("#pause").onclick=e=>{const p=$("#paused").classList.toggle("on");e.target.textContent=p?"Resume":"Pause"};
+$("#fs").onclick=()=>$("#full").classList.add("on");$("#full").onclick=()=>$("#full").classList.remove("on");
+draw();show(location.hash.slice(1)&&$("#"+location.hash.slice(1))?location.hash.slice(1):"games");
+</script>
+</body>
+</html>
