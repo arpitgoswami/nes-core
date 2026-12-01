@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and attach a Windows zip to"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows release build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Smoke test the test suite on Windows
+        run: cargo test --all-targets
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/nes-core.exe dist/
+          Copy-Item LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath nes-core-windows.zip -Force
+          Get-FileHash nes-core-windows.zip -Algorithm SHA256 | Format-List
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: nes-core-windows.zip
+          generate_release_notes: true
+          name: NES Core ${{ github.ref_name }}
+          body: |
+            Download `nes-core-windows.zip`, extract `nes-core.exe` and run it.
+            Windows 10 or newer, no installer and no administrator rights needed.
+
+            The build is compiled and smoke-tested on Windows by CI. Linux and
+            macOS build from source; see the README.
+
+            **Requires ROM files you own.** No ROMs or Nintendo assets are
+            distributed with this project.
