@@ -1,7 +1,12 @@
-//! NES Core desktop front end: library, game screen, settings and save states.
+//! NES Core desktop front end: navigation rail, library, tools and settings.
+//!
+//! Games boot into their own window (see [`game_window`]) so the main window
+//! stays a launcher, the way a store client behaves. The game window carries a
+//! minimal top overlay on `Alt+R` with pause, reset, save states and cheats.
 
 mod achievements;
 mod artwork;
+mod game_window;
 mod gamepad;
 mod theme;
 
@@ -9,7 +14,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke, Vec2};
+use egui::{Align, Align2, Color32, Layout, RichText, Sense, Stroke, Vec2};
 
 use nes_core::cartridge::Cartridge;
 use nes_core::cheats::{parse_code, Cheat, CheatKind, MemorySearch, SearchFilter};
@@ -30,26 +35,36 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 enum View {
     Library,
     LoadRom,
-    Settings,
     SaveStates,
-    Achievements,
-    About,
-    Game,
     Cheats,
+    Achievements,
+    Settings,
+    About,
 }
 
 impl View {
     fn label(self) -> &'static str {
         match self {
-            View::Library => "Games",
+            View::Library => "Library",
             View::LoadRom => "Import",
-            View::Settings => "Settings",
             View::SaveStates => "Save States",
-            View::Achievements => "Achievements",
-            View::About => "About",
-            View::Game => "Now Playing",
             View::Cheats => "Cheats",
+            View::Achievements => "Achievements",
+            View::Settings => "Settings",
+            View::About => "About",
         }
+    }
+
+    fn all() -> [View; 7] {
+        [
+            View::Library,
+            View::LoadRom,
+            View::SaveStates,
+            View::Cheats,
+            View::Achievements,
+            View::Settings,
+            View::About,
+        ]
     }
 }
 
@@ -88,7 +103,7 @@ pub struct NesApp {
     pending_bind: Option<Button>,
     settings_dirty: bool,
     last_settings_save: Instant,
-    /// Index of the game tile highlighted on the home screen.
+    /// Index of the game highlighted in the library.
     library_focus: usize,
     /// Set when a controller moved the focus, so the shelf scrolls to it.
     focus_scroll: bool,
@@ -99,6 +114,14 @@ pub struct NesApp {
     search: MemorySearch,
     search_value: String,
     freeze_value: String,
+    /// True while the separate game window should exist.
+    game_window: bool,
+    /// The `Alt+R` overlay at the top of the game window.
+    overlay_open: bool,
+    overlay_since: Instant,
+    game_opened_at: Instant,
+    /// Code typed into the overlay's quick-add field.
+    quick_cheat: String,
 }
 
 impl NesApp {
@@ -130,6 +153,11 @@ impl NesApp {
             search: MemorySearch::default(),
             search_value: String::new(),
             freeze_value: String::new(),
+            game_window: false,
+            overlay_open: false,
+            overlay_since: Instant::now(),
+            game_opened_at: Instant::now(),
+            quick_cheat: String::new(),
         }
     }
 
@@ -209,7 +237,7 @@ impl NesApp {
                     fast_forward: false,
                 });
                 self.apply_cheats();
-                self.view = View::Game;
+                self.open_game_window();
                 self.unlock("first_boot");
                 self.settings_dirty = true;
                 self.save_settings();
@@ -244,7 +272,7 @@ impl NesApp {
             Ok(()) => {
                 self.unlock("first_save");
                 self.status = Some(StatusMessage {
-                    text: format!("Saved state slot {slot}."),
+                    text: format!("Saved state slot {}.", slot + 1),
                     error: false,
                     shown_at: Instant::now(),
                 });
@@ -273,7 +301,7 @@ impl NesApp {
         match result {
             Ok(()) => {
                 self.status = Some(StatusMessage {
-                    text: format!("Loaded state slot {slot}."),
+                    text: format!("Loaded state slot {}.", slot + 1),
                     error: false,
                     shown_at: Instant::now(),
                 });
@@ -305,10 +333,42 @@ impl NesApp {
         }
     }
 
-    fn set_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+    fn set_game_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
         self.settings.fullscreen = fullscreen;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+        if self.game_window {
+            ctx.send_viewport_cmd_to(
+                game_window::viewport_id(),
+                egui::ViewportCommand::Fullscreen(fullscreen),
+            );
+        }
         self.settings_dirty = true;
+    }
+
+    fn open_game_window(&mut self) {
+        if let Some(session) = self.session.as_mut() {
+            session.paused = false;
+            session.last_tick = Instant::now();
+            session.accumulator = 0.0;
+        }
+        self.game_window = true;
+        self.overlay_open = false;
+        self.game_opened_at = Instant::now();
+    }
+
+    fn close_game_window(&mut self) {
+        if let Some(session) = self.session.as_mut() {
+            session.paused = true;
+            session.accumulator = 0.0;
+        }
+        self.audio.clear();
+        self.game_window = false;
+        self.overlay_open = false;
+        self.settings_dirty = true;
+    }
+
+    fn toggle_overlay(&mut self) {
+        self.overlay_open = !self.overlay_open;
+        self.overlay_since = Instant::now();
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -331,42 +391,56 @@ impl NesApp {
             return;
         }
 
-        let (import, pause, reset, save, load, fullscreen) = ctx.input(|i| {
-            (
-                i.modifiers.command && i.key_pressed(egui::Key::O),
-                i.key_pressed(egui::Key::Space),
-                i.key_pressed(egui::Key::F2),
-                i.key_pressed(egui::Key::F5),
-                i.key_pressed(egui::Key::F8),
-                i.key_pressed(egui::Key::F11),
-            )
-        });
+        let game_id = game_window::viewport_id();
+        let pressed = |key: egui::Key| {
+            ctx.input(|i| i.key_pressed(key)) || ctx.input_for(game_id, |i| i.key_pressed(key))
+        };
+        let alt = ctx.input(|i| i.modifiers.alt) || ctx.input_for(game_id, |i| i.modifiers.alt);
 
-        if import {
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::O)) {
             self.open_rom_dialog();
         }
-        if fullscreen {
-            let value = !self.settings.fullscreen;
-            self.set_fullscreen(ctx, value);
-        } else if self.settings.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.set_fullscreen(ctx, false);
+
+        if !self.game_window {
+            return;
         }
-        if self.view == View::Game {
+
+        if alt && pressed(egui::Key::R) {
+            self.toggle_overlay();
+            return;
+        }
+
+        if pressed(egui::Key::F11) {
+            let value = !self.settings.fullscreen;
+            self.set_game_fullscreen(ctx, value);
+        }
+        if pressed(egui::Key::Escape) {
+            if self.overlay_open {
+                self.overlay_open = false;
+            } else if self.settings.fullscreen {
+                self.set_game_fullscreen(ctx, false);
+            }
+        }
+
+        // While the overlay or a text field owns the keyboard, the game keeps
+        // its hands off the keys so typing a cheat never moves the player.
+        if self.overlay_open || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if pressed(egui::Key::Space) {
             if let Some(session) = self.session.as_mut() {
-                if pause {
-                    session.paused = !session.paused;
-                    session.accumulator = 0.0;
-                }
-                if reset {
-                    self.reset_console();
-                }
+                session.paused = !session.paused;
+                session.accumulator = 0.0;
             }
-            if save && !ctx.input(|i| i.modifiers.command) {
-                self.save_slot(0);
-            }
-            if load {
-                self.load_slot(0);
-            }
+        }
+        if pressed(egui::Key::F2) {
+            self.reset_console();
+        }
+        if pressed(egui::Key::F5) {
+            self.save_slot(0);
+        }
+        if pressed(egui::Key::F8) {
+            self.load_slot(0);
         }
     }
 
@@ -392,12 +466,16 @@ impl NesApp {
         session.last_tick = now;
 
         if !session.paused {
+            let game_id = game_window::viewport_id();
             for button in Button::ALL {
                 let down = self
                     .settings
                     .key_name(button)
                     .and_then(|name| egui::Key::from_name(name))
-                    .map(|key| ctx.input(|i| i.key_down(key)))
+                    .map(|key| {
+                        ctx.input(|i| i.key_down(key))
+                            || ctx.input_for(game_id, |i| i.key_down(key))
+                    })
                     .unwrap_or(false);
                 let pad = self.pads.mask(0) & button.bit() != 0;
                 session.emulator.set_button(0, button, down || pad);
@@ -481,15 +559,13 @@ impl NesApp {
         for nav in navs {
             let count = self.settings.library.len();
             match (self.view, nav) {
-                (View::Game, Nav::Menu) => {
-                    if let Some(session) = self.session.as_mut() {
-                        session.paused = true;
+                (_, Nav::Menu) => {
+                    if self.game_window {
+                        self.close_game_window();
                     }
-                    self.view = View::Library;
                 }
-                (View::Game, _) => {}
                 (_, Nav::PrevTab) | (_, Nav::NextTab) => {
-                    let tabs = self.tabs();
+                    let tabs = View::all();
                     if let Some(index) = tabs.iter().position(|tab| *tab == self.view) {
                         let next = if nav == Nav::NextTab {
                             (index + 1) % tabs.len()
@@ -572,8 +648,571 @@ impl NesApp {
         Ok(())
     }
 
+    fn status_line(&self) -> String {
+        let audio = if !self.audio.is_active() {
+            "No audio device".to_string()
+        } else if self.settings.muted {
+            "Audio muted".to_string()
+        } else {
+            format!("Audio {:.0}%", self.settings.volume * 100.0)
+        };
+        let pads = match self.pads.connected() {
+            0 => "Keyboard".to_string(),
+            1 => "1 controller".to_string(),
+            n => format!("{n} controllers"),
+        };
+        format!("{audio}   ·   {pads}   ·   v{VERSION}")
+    }
+
+    // ---------------------------------------------------------------------
+    // Shell
+    // ---------------------------------------------------------------------
+
+    fn draw_sidebar(&mut self, ui: &mut egui::Ui) {
+        let mut next_view = None;
+        egui::Panel::left("nav-rail")
+            .exact_size(264.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(SIDEBAR)
+                    .inner_margin(egui::Margin::symmetric(20, 24)),
+            )
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [rect.right_top(), rect.right_bottom()],
+                    Stroke::new(1.0, Color32::from_white_alpha(12)),
+                );
+
+                // Brand.
+                ui.horizontal(|ui| {
+                    let (mark, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    paint_mark(ui.painter(), mark);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("NES CORE").font(semibold(13.5)).color(TEXT));
+                        ui.label(RichText::new("EMULATOR").font(mono(9.0)).color(FAINT));
+                    });
+                });
+
+                ui.add_space(22.0);
+                if ui
+                    .add_sized([ui.available_width(), 40.0], accent_button("Import a game"))
+                    .clicked()
+                {
+                    self.open_rom_dialog();
+                }
+
+                ui.add_space(26.0);
+                for (group, views) in [
+                    ("PLAY", &[View::Library, View::LoadRom][..]),
+                    ("TOOLS", &[View::SaveStates, View::Cheats][..]),
+                    (
+                        "MORE",
+                        &[View::Achievements, View::Settings, View::About][..],
+                    ),
+                ] {
+                    ui.label(RichText::new(group).font(mono(9.0)).color(FAINT));
+                    ui.add_space(2.0);
+                    for view in views {
+                        let index = format!(
+                            "{:02}",
+                            View::all().iter().position(|v| v == view).unwrap_or(0) + 1
+                        );
+                        if nav_item(ui, &index, view.label(), self.view == *view).clicked() {
+                            next_view = Some(*view);
+                        }
+                    }
+                    ui.add_space(16.0);
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.label(
+                        RichText::new("ROMs stay on this computer")
+                            .font(mono(9.0))
+                            .color(FAINT),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(self.status_line())
+                            .font(mono(9.5))
+                            .color(MUTED),
+                    );
+                    ui.add_space(8.0);
+                    hairline(ui);
+                    ui.add_space(6.0);
+                });
+            });
+
+        if let Some(view) = next_view {
+            self.view = view;
+        }
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, title: &str, subtitle: &str) {
+        let status = self.status_line();
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                eyebrow(ui, format!("nes core / {title}"));
+                ui.add_space(6.0);
+                ui.label(RichText::new(title).font(semibold(38.0)).color(TEXT));
+                ui.label(RichText::new(subtitle).size(13.5).color(MUTED));
+            });
+            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                ui.label(RichText::new(status).font(mono(9.5)).color(FAINT));
+            });
+        });
+        ui.add_space(18.0);
+        hairline(ui);
+        ui.add_space(20.0);
+    }
+
+    fn page(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        subtitle: &str,
+        add: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                paint_backdrop(ui.painter(), ui.max_rect());
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(48, 30))
+                    .show(ui, |ui| {
+                        self.header(ui, title, subtitle);
+                        egui::ScrollArea::vertical()
+                            .id_salt(title)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| add(self, ui));
+                    });
+            });
+    }
+
+    fn draw_view(&mut self, ui: &mut egui::Ui) {
+        match self.view {
+            View::Library => self.draw_library(ui),
+            View::LoadRom => self.draw_load_rom(ui),
+            View::Cheats => self.draw_cheats(ui),
+            View::SaveStates => self.draw_save_states(ui),
+            View::Achievements => self.draw_achievements(ui),
+            View::Settings => self.draw_settings(ui),
+            View::About => self.draw_about(ui),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Library
+    // ---------------------------------------------------------------------
+
+    fn draw_library(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let target = self
+                    .settings
+                    .library
+                    .get(self.library_focus)
+                    .map(|entry| artwork::accent_for(entry.rom_id))
+                    .unwrap_or(ACCENT);
+                let tint = animated_tint(ui.ctx(), target);
+                paint_backdrop_tinted(ui.painter(), ui.max_rect(), tint);
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(48, 30))
+                    .show(ui, |ui| {
+                        self.library_header(ui);
+                        egui::ScrollArea::vertical()
+                            .id_salt("library-page")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.library_body(ui));
+                    });
+            });
+    }
+
+    fn library_header(&mut self, ui: &mut egui::Ui) {
+        let count = self.settings.library.len();
+        let status = self.status_line();
+        let mut import = false;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                eyebrow(ui, "nes core / library");
+                ui.add_space(6.0);
+                ui.label(RichText::new("Library").font(semibold(38.0)).color(TEXT));
+                ui.label(
+                    RichText::new(if count == 0 {
+                        "Your cabinet is empty. Import a cartridge image to begin.".to_string()
+                    } else {
+                        format!(
+                            "{} {} · {:.0} minutes played",
+                            count,
+                            if count == 1 { "game" } else { "games" },
+                            self.settings.total_play_seconds / 60.0
+                        )
+                    })
+                    .size(13.5)
+                    .color(MUTED),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::BOTTOM), |ui| {
+                if ui.add(ghost_button("Import")).clicked() {
+                    import = true;
+                }
+                ui.add_space(2.0);
+                ui.label(RichText::new(status).font(mono(9.5)).color(FAINT));
+            });
+        });
+        ui.add_space(18.0);
+        hairline(ui);
+        ui.add_space(22.0);
+        if import {
+            self.open_rom_dialog();
+        }
+    }
+
+    fn play_entry(&mut self, path: PathBuf) {
+        let same = self
+            .session
+            .as_ref()
+            .map(|session| session.path == path)
+            .unwrap_or(false);
+        if same {
+            self.open_game_window();
+        } else {
+            self.open_rom(path);
+        }
+    }
+
+    fn remove_entry(&mut self, path: PathBuf) {
+        self.settings.library.retain(|entry| entry.path != path);
+        let same = self
+            .session
+            .as_ref()
+            .map(|session| session.path == path)
+            .unwrap_or(false);
+        if same {
+            self.close_game_window();
+            self.session = None;
+            self.audio.clear();
+        }
+        self.settings_dirty = true;
+        self.save_settings();
+    }
+
+    fn library_body(&mut self, ui: &mut egui::Ui) {
+        let entries = self.settings.library.clone();
+        let count = entries.len();
+        self.library_focus = self.library_focus.min(count.saturating_sub(1));
+
+        // Keyboard navigation: arrows or A/D move, Enter plays.
+        let mut moved_by_key = std::mem::take(&mut self.focus_scroll);
+        let mut confirm = false;
+        if count > 0 {
+            let (left, right, enter) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::A),
+                    i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::D),
+                    i.key_pressed(egui::Key::Enter),
+                )
+            });
+            if left && self.library_focus > 0 {
+                self.library_focus -= 1;
+                moved_by_key = true;
+            }
+            if right && self.library_focus + 1 < count {
+                self.library_focus += 1;
+                moved_by_key = true;
+            }
+            confirm = enter;
+        }
+
+        let mut play: Option<PathBuf> = None;
+        let mut remove: Option<PathBuf> = None;
+        let mut import = false;
+
+        if let Some(entry) = entries.get(self.library_focus) {
+            let running = self
+                .session
+                .as_ref()
+                .map(|session| session.path == entry.path)
+                .unwrap_or(false);
+            let texture = self.art.texture(ui.ctx(), &entry.path);
+            let mut action_play = false;
+            let mut action_remove = false;
+            egui::Frame::default()
+                .fill(CARD)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(RADIUS_LG)
+                .inner_margin(egui::Margin::same(24))
+                .show(ui, |ui| {
+                    let total = ui.available_width();
+                    let art_w = 300.0_f32.min((total * 0.36).max(180.0));
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new((total - art_w - 24.0).max(200.0), 208.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                eyebrow(
+                                    ui,
+                                    if running {
+                                        "running in its own window"
+                                    } else {
+                                        "selected"
+                                    },
+                                );
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(truncate(&entry.title, 34))
+                                        .font(semibold(40.0))
+                                        .color(TEXT),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "MAPPER {} · {}   ·   {:.0} MIN",
+                                        entry.mapper,
+                                        entry.mapper_name.to_uppercase(),
+                                        entry.play_seconds / 60.0
+                                    ))
+                                    .font(mono(10.0))
+                                    .color(MUTED),
+                                );
+                                ui.add_space(18.0);
+                                ui.horizontal(|ui| {
+                                    let label = if running { "Resume" } else { "Play" };
+                                    if ui.add_sized([132.0, 38.0], accent_button(label)).clicked() {
+                                        action_play = true;
+                                    }
+                                    if ui.add(ghost_button("Remove")).clicked() {
+                                        action_remove = true;
+                                    }
+                                });
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Boots into a separate game window · Alt+R for controls",
+                                    )
+                                    .font(mono(9.5))
+                                    .color(FAINT),
+                                );
+                            },
+                        );
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(art_w, 208.0), Sense::hover());
+                        paint_cover(
+                            ui.painter(),
+                            rect,
+                            texture.as_ref(),
+                            artwork::accent_for(entry.rom_id),
+                            &entry.title,
+                        );
+                    });
+                });
+            if action_play {
+                play = Some(entry.path.clone());
+            }
+            if action_remove {
+                remove = Some(entry.path.clone());
+            }
+        } else {
+            egui::Frame::default()
+                .fill(CARD)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(RADIUS_LG)
+                .inner_margin(egui::Margin::same(28))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Nothing in the cabinet").font(semibold(34.0)));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Add a legally obtained .nes file, or drop one onto this window. \
+                             NES Core ships with no ROMs or artwork.",
+                        )
+                        .size(13.5)
+                        .color(MUTED),
+                    );
+                    ui.add_space(16.0);
+                    if ui
+                        .add_sized([150.0, 38.0], accent_button("Import a game"))
+                        .clicked()
+                    {
+                        import = true;
+                    }
+                });
+        }
+
+        ui.add_space(28.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ALL GAMES").font(mono(9.5)).color(FAINT));
+            ui.label(
+                RichText::new(format!("{count:02}"))
+                    .font(mono(9.5))
+                    .color(MUTED),
+            );
+        });
+        ui.add_space(6.0);
+
+        let slot = Vec2::new(212.0, 330.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("game-shelf")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for (index, entry) in entries.iter().enumerate() {
+                        let texture = self.art.texture(ui.ctx(), &entry.path);
+                        let (slot_rect, response) = ui.allocate_exact_size(slot, Sense::click());
+                        if response.hovered() && ui.input(|i| i.pointer.delta().length() > 0.0) {
+                            self.library_focus = index;
+                        }
+                        let focused = index == self.library_focus;
+                        if focused && moved_by_key {
+                            ui.scroll_to_rect(slot_rect, Some(Align::Center));
+                        }
+                        let focus = ui.ctx().animate_bool_with_time(
+                            ui.scope_id().with(("tile-focus", index)),
+                            focused,
+                            0.14,
+                        );
+                        paint_game_tile(ui, slot_rect, entry, texture, focus);
+                        if response.clicked() {
+                            self.library_focus = index;
+                            play = Some(entry.path.clone());
+                        }
+                    }
+
+                    let (slot_rect, response) = ui.allocate_exact_size(slot, Sense::click());
+                    paint_add_tile(ui, slot_rect, response.hovered());
+                    if response.clicked() {
+                        import = true;
+                    }
+                });
+            });
+
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            hint_chip(ui, "A  D", "Browse");
+            hint_chip(ui, "Enter", "Play");
+            hint_chip(ui, "Alt+R", "Game overlay");
+            hint_chip(ui, "F11", "Fullscreen");
+        });
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(
+                "NES Core ships with no ROMs or artwork. Only add games you are allowed to use.",
+            )
+            .font(mono(9.5))
+            .color(FAINT),
+        );
+
+        if confirm && play.is_none() {
+            play = entries
+                .get(self.library_focus)
+                .map(|entry| entry.path.clone());
+        }
+        if import {
+            self.open_rom_dialog();
+        }
+        if let Some(path) = remove {
+            self.remove_entry(path);
+        } else if let Some(path) = play {
+            self.play_entry(path);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Import
+    // ---------------------------------------------------------------------
+
+    fn draw_load_rom(&mut self, ui: &mut egui::Ui) {
+        self.page(
+            ui,
+            "Import",
+            "Open a cartridge image and it joins your library.",
+            |this, ui| {
+                card().show(ui, |ui| {
+                    ui.label(RichText::new("Open a cartridge image").font(semibold(19.0)));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "NES Core reads iNES and NES 2.0 .nes files. Headers and file sizes \
+                             are validated before boot, and unsupported mappers are reported \
+                             instead of being guessed.",
+                        )
+                        .size(13.0)
+                        .color(MUTED),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(accent_button("Choose .nes file")).clicked() {
+                            this.open_rom_dialog();
+                        }
+                        if let Some(last) = this.settings.last_rom.clone() {
+                            if last.is_file() && ui.add(ghost_button("Reopen last ROM")).clicked() {
+                                this.open_rom(last);
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(14.0);
+                card().show(ui, |ui| {
+                    ui.label(RichText::new("Drag and drop").font(semibold(15.0)));
+                    ui.label(
+                        RichText::new("You can also drop a .nes file anywhere in the window.")
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(
+                            "ROM files stay on your computer. NES Core does not download, \
+                             bundle or distribute game images or copyrighted artwork.",
+                        )
+                        .size(12.0)
+                        .color(FAINT),
+                    );
+                });
+
+                ui.add_space(22.0);
+                ui.label(
+                    RichText::new("SUPPORTED MAPPERS")
+                        .font(mono(9.5))
+                        .color(FAINT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "0 NROM · 1 MMC1 · 2 UxROM · 3 CNROM · 4 MMC3 · 5 MMC5 · 7 AxROM · \
+                         9 MMC2 · 10 MMC4 · 11 Color Dreams · 13 CPROM · 16/159 Bandai FCG · \
+                         18 Jaleco · 21/22/23/25 VRC2/VRC4 · 24/26 VRC6 · 32 Irem G-101 · \
+                         33/48 Taito · 34 BNROM/NINA-001 · 38 · 65 Irem H3001 · 66 GxROM · \
+                         67 Sunsoft-3 · 69 FME-7 · 70/152 Bandai · 71 Camerica · 72/92 Jaleco · \
+                         73 VRC3 · 75/151 VRC1 · 76/88/95/154/206 Namco 108 family · 78 Irem · \
+                         79/113/146 NINA-03/06 · 85 VRC7 · 86 · 87 · 89/93 Sunsoft-2 · \
+                         94 UN1ROM · 107 · 112 Asder · 118 TxSROM · 133/148/149 Sachen · \
+                         140 · 180 UNROM · 184 Sunsoft-1 · 200/201/202/203/225/229/232/240/241/242 \
+                         multicarts · 210 Namco 175/340 · 246",
+                    )
+                    .size(11.5)
+                    .color(MUTED),
+                );
+            },
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // Cheats
+    // ---------------------------------------------------------------------
+
     fn draw_cheats(&mut self, ui: &mut egui::Ui) {
-        self.page(ui, "Cheats", |this, ui| this.cheats_body(ui));
+        self.page(
+            ui,
+            "Cheats",
+            "Game Genie patches and frozen RAM values for the running game.",
+            |this, ui| this.cheats_body(ui),
+        );
     }
 
     fn cheats_body(&mut self, ui: &mut egui::Ui) {
@@ -582,7 +1221,14 @@ impl NesApp {
             .as_ref()
             .map(|session| session.emulator.rom_id.to_string())
         else {
-            ui.label(RichText::new("Start a game to use cheats.").color(MUTED));
+            card().show(ui, |ui| {
+                ui.label(RichText::new("No game running").font(semibold(17.0)));
+                ui.label(
+                    RichText::new("Start a game to use cheats. The Alt+R overlay also carries a quick add field.")
+                        .size(13.0)
+                        .color(MUTED),
+                );
+            });
             return;
         };
         ui.label(
@@ -596,29 +1242,19 @@ impl NesApp {
         );
         ui.add_space(14.0);
 
-        // Add a cheat.
-        let card = egui::Frame::default()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(RADIUS)
-            .inner_margin(egui::Margin::same(18));
-        card.show(ui, |ui| {
-            ui.label(
-                RichText::new("Add a cheat")
-                    .font(semibold(16.0))
-                    .color(TEXT),
-            );
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Add a cheat").font(semibold(15.5)));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cheat_name)
                         .hint_text("Name (optional)")
-                        .desired_width(200.0),
+                        .desired_width(190.0),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cheat_code)
                         .hint_text("SXIOPO or 0075:09")
-                        .desired_width(200.0),
+                        .desired_width(190.0),
                 );
                 if ui.add(accent_button("Add")).clicked() {
                     let name = std::mem::take(&mut self.cheat_name);
@@ -640,19 +1276,14 @@ impl NesApp {
                 );
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
-        // Existing cheats.
         let cheats = self.settings.cheats.get(&key).cloned().unwrap_or_default();
         let mut toggle: Option<(usize, bool)> = None;
         let mut remove: Option<usize> = None;
-        card.show(ui, |ui| {
-            ui.label(
-                RichText::new("Your cheats")
-                    .font(semibold(16.0))
-                    .color(TEXT),
-            );
-            ui.add_space(8.0);
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Your cheats").font(semibold(15.5)));
+            ui.add_space(6.0);
             if cheats.is_empty() {
                 ui.label(
                     RichText::new("No cheats for this game yet.")
@@ -666,15 +1297,15 @@ impl NesApp {
                     if ui.checkbox(&mut enabled, "").changed() {
                         toggle = Some((index, enabled));
                     }
-                    ui.label(RichText::new(&cheat.name).size(14.0).color(TEXT));
+                    ui.label(RichText::new(&cheat.name).size(13.5).color(TEXT));
                     ui.label(
                         RichText::new(&cheat.code)
                             .monospace()
-                            .size(12.0)
+                            .size(11.5)
                             .color(ACCENT),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(ghost_button("Remove")).clicked() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(quiet_button("Remove")).clicked() {
                             remove = Some(index);
                         }
                     });
@@ -695,24 +1326,20 @@ impl NesApp {
             self.settings_dirty = true;
             self.apply_cheats();
         }
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
-        self.memory_search_card(ui, card);
+        self.memory_search_card(ui);
     }
 
-    fn memory_search_card(&mut self, ui: &mut egui::Ui, card: egui::Frame) {
+    fn memory_search_card(&mut self, ui: &mut egui::Ui) {
         let ram: Vec<u8> = self
             .session
             .as_ref()
             .map(|session| session.emulator.ram().to_vec())
             .unwrap_or_default();
         let mut freeze: Option<(u16, u8)> = None;
-        card.show(ui, |ui| {
-            ui.label(
-                RichText::new("Memory search")
-                    .font(semibold(16.0))
-                    .color(TEXT),
-            );
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Memory search").font(semibold(15.5)));
             ui.label(
                 RichText::new(
                     "Find a value, like your number of lives. Press Start, play until the \
@@ -775,10 +1402,10 @@ impl NesApp {
                             ui.label(
                                 RichText::new(format!("${addr:04X} = {current}"))
                                     .monospace()
-                                    .size(13.0)
+                                    .size(12.5)
                                     .color(TEXT),
                             );
-                            if ui.add(ghost_button("Freeze")).clicked() {
+                            if ui.add(quiet_button("Freeze")).clicked() {
                                 freeze = Some((addr, forced.unwrap_or(current)));
                             }
                         });
@@ -792,732 +1419,20 @@ impl NesApp {
         }
     }
 
-    /// The tabs shown in the top bar, in order.
-    fn tabs(&self) -> Vec<View> {
-        let mut tabs = vec![View::Library, View::LoadRom];
-        if self.session.is_some() {
-            tabs.push(View::Game);
-            tabs.push(View::Cheats);
-        }
-        tabs.extend([
-            View::SaveStates,
-            View::Achievements,
-            View::Settings,
-            View::About,
-        ]);
-        tabs
-    }
-
-    fn draw_topbar(&mut self, ui: &mut egui::Ui) {
-        let tabs = self.tabs();
-        let pad_text = match self.pads.connected() {
-            0 => String::new(),
-            1 => "1 controller   ·   ".to_string(),
-            n => format!("{n} controllers   ·   "),
-        };
-        let audio_text = if !self.audio.is_active() {
-            "No audio device".to_string()
-        } else if self.settings.muted {
-            "Audio muted".to_string()
-        } else {
-            format!("Audio {:.0}%", self.settings.volume * 100.0)
-        };
-        let mut next_view = None;
-
-        egui::Panel::top("topbar")
-            .exact_size(64.0)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(TOPBAR))
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                let painter = ui.painter().clone();
-                let middle = rect.center().y;
-                painter.line_segment(
-                    [rect.left_bottom(), rect.right_bottom()],
-                    Stroke::new(1.0, Color32::from_white_alpha(14)),
-                );
-
-                // Logo.
-                let logo = painter.text(
-                    egui::pos2(rect.left() + 28.0, middle),
-                    Align2::LEFT_CENTER,
-                    "NES",
-                    semibold(22.0),
-                    TEXT,
-                );
-                painter.text(
-                    egui::pos2(logo.right() + 6.0, middle),
-                    Align2::LEFT_CENTER,
-                    "CORE",
-                    semibold(22.0),
-                    ACCENT,
-                );
-
-                // Status on the right.
-                painter.text(
-                    egui::pos2(rect.right() - 28.0, middle),
-                    Align2::RIGHT_CENTER,
-                    format!("{pad_text}{audio_text}   ·   v{VERSION}"),
-                    FontId::proportional(12.0),
-                    MUTED,
-                );
-
-                // Centered tabs.
-                let font = semibold(15.0);
-                let widths: Vec<f32> = tabs
-                    .iter()
-                    .map(|view| {
-                        painter
-                            .layout_no_wrap(view.label().to_string(), font.clone(), TEXT)
-                            .size()
-                            .x
-                            + 36.0
-                    })
-                    .collect();
-                let total: f32 = widths.iter().sum::<f32>() + 4.0 * (tabs.len() as f32 - 1.0);
-                let mut x = (rect.center().x - total / 2.0).max(logo.right() + 110.0);
-                for (index, view) in tabs.iter().enumerate() {
-                    let tab = egui::Rect::from_min_size(
-                        egui::pos2(x, middle - 19.0),
-                        Vec2::new(widths[index], 38.0),
-                    );
-                    x += widths[index] + 4.0;
-                    let response = ui.interact(
-                        tab,
-                        ui.scope_id().with(("topbar-tab", index)),
-                        Sense::click(),
-                    );
-                    let selected = self.view == *view;
-                    if selected {
-                        painter.rect_filled(tab, PILL, Color32::from_white_alpha(28));
-                    } else if response.hovered() {
-                        painter.rect_filled(tab, PILL, Color32::from_white_alpha(12));
-                    }
-                    painter.text(
-                        tab.center(),
-                        Align2::CENTER_CENTER,
-                        view.label(),
-                        font.clone(),
-                        if selected || response.hovered() {
-                            TEXT
-                        } else {
-                            MUTED
-                        },
-                    );
-                    if response.clicked() {
-                        next_view = Some(*view);
-                    }
-                }
-            });
-
-        if let Some(view) = next_view {
-            self.view = view;
-        }
-    }
-
-    fn draw_view(&mut self, ui: &mut egui::Ui) {
-        match self.view {
-            View::Game => self.draw_game(ui),
-            View::Library => self.draw_library(ui),
-            View::LoadRom => self.draw_load_rom(ui),
-            View::Settings => self.draw_settings(ui),
-            View::SaveStates => self.draw_save_states(ui),
-            View::Achievements => self.draw_achievements(ui),
-            View::About => self.draw_about(ui),
-            View::Cheats => self.draw_cheats(ui),
-        }
-    }
-
-    fn page(&mut self, ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                paint_backdrop(ui.painter(), ui.max_rect());
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(48, 28))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(title).font(semibold(34.0)).color(TEXT));
-                        ui.add_space(14.0);
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| add(self, ui));
-                    });
-            });
-    }
-
-    fn draw_library(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                let target = self
-                    .settings
-                    .library
-                    .get(self.library_focus)
-                    .map(|entry| artwork::accent_for(entry.rom_id))
-                    .unwrap_or(Color32::from_rgb(40, 110, 255));
-                let tint = animated_tint(ui.ctx(), target);
-                paint_backdrop_tinted(ui.painter(), ui.max_rect(), tint);
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(48, 28))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("library-page")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| self.library_body(ui));
-                    });
-            });
-    }
-
-    fn play_entry(&mut self, path: PathBuf) {
-        let same = self
-            .session
-            .as_ref()
-            .map(|session| session.path == path)
-            .unwrap_or(false);
-        if same {
-            self.view = View::Game;
-            if let Some(session) = self.session.as_mut() {
-                session.paused = false;
-                session.last_tick = Instant::now();
-            }
-        } else {
-            self.open_rom(path);
-        }
-    }
-
-    fn remove_entry(&mut self, path: PathBuf) {
-        self.settings.library.retain(|entry| entry.path != path);
-        let same = self
-            .session
-            .as_ref()
-            .map(|session| session.path == path)
-            .unwrap_or(false);
-        if same {
-            self.session = None;
-            self.audio.clear();
-        }
-        self.settings_dirty = true;
-        self.save_settings();
-    }
-
-    fn library_body(&mut self, ui: &mut egui::Ui) {
-        let entries = self.settings.library.clone();
-        let count = entries.len();
-        self.library_focus = self.library_focus.min(count.saturating_sub(1));
-
-        // Keyboard navigation: arrows or A/D move, Enter plays.
-        let mut moved_by_key = std::mem::take(&mut self.focus_scroll);
-        let mut confirm = false;
-        if count > 0 {
-            let (left, right, enter) = ui.input(|i| {
-                (
-                    i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::A),
-                    i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::D),
-                    i.key_pressed(egui::Key::Enter),
-                )
-            });
-            if left && self.library_focus > 0 {
-                self.library_focus -= 1;
-                moved_by_key = true;
-            }
-            if right && self.library_focus + 1 < count {
-                self.library_focus += 1;
-                moved_by_key = true;
-            }
-            confirm = enter;
-        }
-
-        let mut play: Option<PathBuf> = None;
-        let mut remove: Option<PathBuf> = None;
-        let mut import = false;
-
-        // Hero: the focused game, large, with the main action.
-        ui.add_space(8.0);
-        if let Some(entry) = entries.get(self.library_focus) {
-            let running = self
-                .session
-                .as_ref()
-                .map(|session| session.path == entry.path)
-                .unwrap_or(false);
-            ui.label(
-                RichText::new(if running { "NOW PLAYING" } else { "FEATURED" })
-                    .size(12.0)
-                    .color(ACCENT),
-            );
-            ui.label(
-                RichText::new(truncate(&entry.title, 34))
-                    .font(semibold(46.0))
-                    .color(TEXT),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "Mapper {} · {}   ·   {:.0} min played",
-                    entry.mapper,
-                    entry.mapper_name,
-                    entry.play_seconds / 60.0
-                ))
-                .size(14.0)
-                .color(MUTED),
-            );
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                let label = if running { "Resume" } else { "Play" };
-                if ui.add_sized([150.0, 46.0], accent_button(label)).clicked() {
-                    play = Some(entry.path.clone());
-                }
-                if ui.add(ghost_button("Add game")).clicked() {
-                    import = true;
-                }
-                if ui.add(ghost_button("Remove")).clicked() {
-                    remove = Some(entry.path.clone());
-                }
-            });
-        } else {
-            ui.label(RichText::new("Welcome").font(semibold(46.0)).color(TEXT));
-            ui.label(
-                RichText::new("Add a legally obtained .nes file, or drop one onto this window.")
-                    .size(15.0)
-                    .color(MUTED),
-            );
-            ui.add_space(14.0);
-            if ui
-                .add_sized([150.0, 46.0], accent_button("Add game"))
-                .clicked()
-            {
-                import = true;
-            }
-        }
-
-        ui.add_space(34.0);
-        ui.label(RichText::new("Games").font(semibold(18.0)).color(TEXT));
-        ui.add_space(8.0);
-
-        // The shelf of tiles.
-        let slot = Vec2::new(250.0, 340.0);
-        egui::ScrollArea::horizontal()
-            .id_salt("game-shelf")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (index, entry) in entries.iter().enumerate() {
-                        let texture = self.art.texture(ui.ctx(), &entry.path);
-                        let (slot_rect, response) = ui.allocate_exact_size(slot, Sense::click());
-                        if response.hovered() && ui.input(|i| i.pointer.delta().length() > 0.0) {
-                            self.library_focus = index;
-                        }
-                        let focused = index == self.library_focus;
-                        if focused && moved_by_key {
-                            ui.scroll_to_rect(slot_rect, Some(Align::Center));
-                        }
-                        let focus = ui.ctx().animate_bool_with_time(
-                            ui.scope_id().with(("tile-focus", index)),
-                            focused,
-                            0.14,
-                        );
-                        paint_game_tile(ui, slot_rect, entry, texture, focus);
-                        if response.clicked() {
-                            self.library_focus = index;
-                            play = Some(entry.path.clone());
-                        }
-                    }
-
-                    let (slot_rect, response) = ui.allocate_exact_size(slot, Sense::click());
-                    paint_add_tile(ui, slot_rect, response.hovered());
-                    if response.clicked() {
-                        import = true;
-                    }
-                });
-            });
-
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            hint_chip(ui, "A  D", "Browse");
-            hint_chip(ui, "Enter", "Play");
-            if self.pads.connected() > 0 {
-                hint_chip(ui, "D-pad", "Browse");
-                hint_chip(ui, "Bottom button", "Play");
-                hint_chip(ui, "Bumpers", "Switch tabs");
-            }
-        });
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(
-                "NES Core ships with no ROMs or artwork. Only add games you are allowed to use.",
-            )
-            .size(11.0)
-            .color(MUTED),
-        );
-
-        if confirm && play.is_none() {
-            play = entries
-                .get(self.library_focus)
-                .map(|entry| entry.path.clone());
-        }
-        if import {
-            self.open_rom_dialog();
-        }
-        if let Some(path) = remove {
-            self.remove_entry(path);
-        } else if let Some(path) = play {
-            self.play_entry(path);
-        }
-    }
-
-    fn draw_load_rom(&mut self, ui: &mut egui::Ui) {
-        self.page(ui, "Load ROM", |this, ui| {
-            egui::Frame::default()
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0, BORDER))
-                .inner_margin(egui::Margin::same(24))
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Open a cartridge image").size(20.0).strong());
-                    ui.label(
-                        RichText::new(
-                            "NES Core reads iNES and NES 2.0 .nes files. Headers and file sizes \
-                             are validated before boot, and unsupported mappers are reported \
-                             instead of being guessed.",
-                        )
-                        .size(13.0)
-                        .color(MUTED),
-                    );
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(accent_button("Choose .nes file")).clicked() {
-                            this.open_rom_dialog();
-                        }
-                        if let Some(last) = this.settings.last_rom.clone() {
-                            if last.is_file() && ui.add(ghost_button("Reopen last ROM")).clicked() {
-                                this.open_rom(last);
-                            }
-                        }
-                    });
-                    ui.add_space(16.0);
-                    ui.label(
-                        RichText::new("Supported mappers")
-                            .size(13.0)
-                            .strong()
-                            .color(TEXT),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "0 NROM · 1 MMC1 · 2 UxROM · 3 CNROM · 4 MMC3 · 5 MMC5 · 7 AxROM · 9 MMC2 · 10 MMC4 · 11 Color Dreams · 13 CPROM · 16/159 Bandai FCG · 18 Jaleco · 21/22/23/25 VRC2/VRC4 · 24/26 VRC6 · 32 Irem G-101 · 33/48 Taito · 34 BNROM/NINA-001 · 38 · 65 Irem H3001 · 66 GxROM · 67 Sunsoft-3 · 69 FME-7 · 70/152 Bandai · 71 Camerica · 72/92 Jaleco · 73 VRC3 · 75/151 VRC1 · 76/88/95/154/206 Namco 108 family · 78 Irem · 79/113/146 NINA-03/06 · 85 VRC7 · 86 · 87 · 89/93 Sunsoft-2 · 94 UN1ROM · 107 · 112 Asder · 118 TxSROM · 133/148/149 Sachen · 140 · 180 UNROM · 184 Sunsoft-1 · 200/201/202/203/225/229/232/240/241/242 multicarts · 210 Namco 175/340 · 246",
-                        )
-                        .size(12.0)
-                        .color(MUTED),
-                    );
-                });
-
-            ui.add_space(16.0);
-            egui::Frame::default()
-                .fill(CARD)
-                .inner_margin(egui::Margin::same(20))
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Drag and drop").size(14.0).strong());
-                    ui.label(
-                        RichText::new("You can also drop a .nes file anywhere in the window.")
-                            .size(12.0)
-                            .color(MUTED),
-                    );
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(
-                            "ROM files stay on your computer. NES Core does not download, \
-                             bundle or distribute game images or copyrighted artwork.",
-                        )
-                        .size(12.0)
-                        .color(MUTED),
-                    );
-                });
-        });
-    }
-
-    fn draw_game(&mut self, ui: &mut egui::Ui) {
-        let fullscreen = self.settings.fullscreen;
-        if self.session.is_none() {
-            self.page(ui, "Now Playing", |this, ui| {
-                ui.label(RichText::new("Nothing is loaded.").size(16.0).color(MUTED));
-                if ui.add(accent_button("Load a ROM")).clicked() {
-                    this.open_rom_dialog();
-                }
-            });
-            return;
-        }
-
-        if !fullscreen {
-            let mut exit = false;
-            let mut toggle_pause = false;
-            let mut reset = false;
-            let mut save = false;
-            let mut load = false;
-            let mut full = false;
-            let mut fast = false;
-            let mut title = String::new();
-            let mut mapper = String::new();
-            if let Some(session) = self.session.as_ref() {
-                title = session.title.clone();
-                mapper = session.mapper.clone();
-                toggle_pause = session.paused;
-            }
-            egui::Panel::top("game_bar")
-                .frame(
-                    egui::Frame::default()
-                        .fill(PANEL)
-                        .inner_margin(egui::Margin::symmetric(20, 12)),
-                )
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&title).size(17.0).strong().color(TEXT));
-                        ui.label(RichText::new(&mapper).size(12.0).color(MUTED));
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(ghost_button("Library")).clicked() {
-                                exit = true;
-                            }
-                            if ui.add(ghost_button("Fullscreen")).clicked() {
-                                full = true;
-                            }
-                            if ui.add(ghost_button("Load")).clicked() {
-                                load = true;
-                            }
-                            if ui.add(ghost_button("Save")).clicked() {
-                                save = true;
-                            }
-                            if ui.add(ghost_button("Reset")).clicked() {
-                                reset = true;
-                            }
-                            let pause_label = if toggle_pause { "Resume" } else { "Pause" };
-                            if ui.add(accent_button(pause_label)).clicked() {
-                                toggle_pause = !toggle_pause;
-                            }
-                            if session_is_fast(self.session.as_ref())
-                                && ui.add(ghost_button("1x")).clicked()
-                            {
-                                fast = true;
-                            }
-                            if !session_is_fast(self.session.as_ref())
-                                && ui.add(ghost_button("Fast")).clicked()
-                            {
-                                fast = true;
-                            }
-                        });
-                    });
-                });
-
-            if exit {
-                if let Some(session) = self.session.as_mut() {
-                    session.paused = true;
-                }
-                self.audio.clear();
-                self.view = View::Library;
-                self.settings_dirty = true;
-            }
-            if full {
-                let ctx = ui.ctx().clone();
-                self.set_fullscreen(&ctx, true);
-            }
-            if let Some(session) = self.session.as_mut() {
-                if toggle_pause != session.paused {
-                    session.paused = toggle_pause;
-                    session.accumulator = 0.0;
-                    self.audio.clear();
-                }
-                if fast {
-                    session.fast_forward = !session.fast_forward;
-                }
-            }
-            if reset {
-                self.reset_console();
-            }
-            if save {
-                self.save_slot(0);
-            }
-            if load {
-                self.load_slot(0);
-            }
-        }
-
-        let mut back = false;
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::default()
-                    .fill(if fullscreen { Color32::BLACK } else { BG })
-                    .inner_margin(egui::Margin::same(if fullscreen { 0 } else { 16 })),
-            )
-            .show(ui, |ui| {
-                let Some(session) = self.session.as_mut() else {
-                    return;
-                };
-                let available = ui.available_size();
-                let bottom = if fullscreen { 0.0 } else { 46.0 };
-                let pad = if fullscreen { 0.0 } else { 16.0 };
-                let stage_height = (available.y - bottom).max(120.0);
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(available.x, stage_height), Sense::hover());
-
-                let ratio = if self.settings.pixel_aspect {
-                    256.0 / 240.0 * (8.0 / 7.0)
-                } else {
-                    256.0 / 240.0
-                };
-                let mut width = rect.width() - pad;
-                let mut height = width / ratio;
-                if height > rect.height() - pad {
-                    height = rect.height() - pad;
-                    width = height * ratio;
-                }
-                if self.settings.integer_scaling {
-                    let scale = if self.settings.pixel_aspect {
-                        (width / (256.0 * 8.0 / 7.0)).floor().max(1.0)
-                    } else {
-                        (width / 256.0).floor().max(1.0)
-                    };
-                    width = if self.settings.pixel_aspect {
-                        256.0 * scale * 8.0 / 7.0
-                    } else {
-                        256.0 * scale
-                    };
-                    height = 240.0 * scale;
-                    if height > rect.height() - pad {
-                        let fit = ((rect.height() - pad) / 240.0).max(1.0);
-                        height = 240.0 * fit;
-                        width = if self.settings.pixel_aspect {
-                            256.0 * fit * 8.0 / 7.0
-                        } else {
-                            256.0 * fit
-                        };
-                    }
-                }
-
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [256, 240],
-                    session.emulator.framebuffer(),
-                );
-                match session.texture.as_mut() {
-                    Some(texture) => texture.set(image, egui::TextureOptions::NEAREST),
-                    None => {
-                        session.texture = Some(ui.ctx().load_texture(
-                            "nes-framebuffer",
-                            image,
-                            egui::TextureOptions::NEAREST,
-                        ))
-                    }
-                }
-
-                let stage = egui::Rect::from_center_size(rect.center(), Vec2::new(width, height));
-                ui.painter()
-                    .rect_filled(rect, SQUARE, Color32::from_rgb(0, 0, 0));
-                if let Some(texture) = session.texture.as_ref() {
-                    ui.painter().image(
-                        texture.id(),
-                        stage,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                if !fullscreen {
-                    ui.painter().rect_stroke(
-                        stage,
-                        SQUARE,
-                        Stroke::new(1.0, BORDER),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-
-                if session.paused {
-                    ui.painter().rect_filled(
-                        stage,
-                        SQUARE,
-                        Color32::from_rgba_unmultiplied(4, 7, 12, 170),
-                    );
-                    if !fullscreen {
-                        ui.painter().text(
-                            stage.center(),
-                            Align2::CENTER_CENTER,
-                            "PAUSED",
-                            semibold(24.0),
-                            TEXT,
-                        );
-                    }
-                }
-
-                if fullscreen {
-                    return;
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let state = if session.paused { "Paused" } else { "Running" };
-                    ui.label(RichText::new(state).size(12.0).color(if session.paused {
-                        MUTED
-                    } else {
-                        OK
-                    }));
-                    if self.settings.show_fps {
-                        ui.label(
-                            RichText::new(format!("{:.1} fps", session.fps))
-                                .size(12.0)
-                                .color(MUTED),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} frames · {}",
-                                session.emulator.frame_count,
-                                match self.pads.connected() {
-                                    0 => "P1 keyboard".to_string(),
-                                    1 => "P1 keyboard + gamepad".to_string(),
-                                    _ => "P1 keyboard + gamepad · P2 gamepad".to_string(),
-                                }
-                            ))
-                            .size(12.0)
-                            .color(MUTED),
-                        );
-                    }
-                    if session.fast_forward {
-                        ui.label(RichText::new("FAST FORWARD").size(11.0).color(ACCENT));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Back to library").size(12.0).color(MUTED),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(RADIUS),
-                            )
-                            .clicked()
-                        {
-                            back = true;
-                        }
-                        ui.label(
-                            RichText::new("Space pause · F2 reset · F5/F8 slots · F11 fullscreen · WASD move · K A · J B")
-                                .size(11.0)
-                                .color(MUTED),
-                        );
-                    });
-                });
-            });
-
-        if back {
-            if let Some(session) = self.session.as_mut() {
-                session.paused = true;
-            }
-            self.audio.clear();
-            self.view = View::Library;
-            self.settings_dirty = true;
-        }
-    }
+    // ---------------------------------------------------------------------
+    // Settings
+    // ---------------------------------------------------------------------
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) {
-        self.page(ui, "Settings", |this, ui| {
-            ui.columns(2, |columns| {
-                columns[0].label(RichText::new("AUDIO").size(11.0).color(MUTED));
-                columns[0].add_space(6.0);
-                egui::Frame::default()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(&mut columns[0], |ui| {
+        self.page(
+            ui,
+            "Settings",
+            "Audio, video, controls and where your data lives.",
+            |this, ui| {
+                ui.columns(2, |columns| {
+                    columns[0].label(RichText::new("AUDIO").font(mono(9.5)).color(FAINT));
+                    columns[0].add_space(6.0);
+                    card().show(&mut columns[0], |ui| {
                         if ui
                             .checkbox(&mut this.settings.muted, "Mute audio")
                             .changed()
@@ -1534,21 +1449,17 @@ impl NesApp {
                             this.settings_dirty = true;
                         }
                         let device = if this.audio.is_active() {
-                            "miniaudio device active"
+                            "Audio device active"
                         } else {
                             "No audio device (silent)"
                         };
-                        ui.label(RichText::new(device).size(11.0).color(MUTED));
+                        ui.label(RichText::new(device).font(mono(9.5)).color(FAINT));
                     });
 
-                columns[0].add_space(16.0);
-                columns[0].label(RichText::new("VIDEO").size(11.0).color(MUTED));
-                columns[0].add_space(6.0);
-                egui::Frame::default()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(&mut columns[0], |ui| {
+                    columns[0].add_space(16.0);
+                    columns[0].label(RichText::new("VIDEO").font(mono(9.5)).color(FAINT));
+                    columns[0].add_space(6.0);
+                    card().show(&mut columns[0], |ui| {
                         changed(
                             ui.checkbox(
                                 &mut this.settings.pixel_aspect,
@@ -1569,20 +1480,19 @@ impl NesApp {
                             &mut this.settings_dirty,
                         );
                         let mut fullscreen = this.settings.fullscreen;
-                        if ui.checkbox(&mut fullscreen, "Fullscreen").changed() {
+                        if ui
+                            .checkbox(&mut fullscreen, "Fullscreen game window")
+                            .changed()
+                        {
                             let ctx = ui.ctx().clone();
-                            this.set_fullscreen(&ctx, fullscreen);
+                            this.set_game_fullscreen(&ctx, fullscreen);
                             this.settings_dirty = true;
                         }
                     });
 
-                columns[1].label(RichText::new("CONTROLS").size(11.0).color(MUTED));
-                columns[1].add_space(6.0);
-                egui::Frame::default()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(&mut columns[1], |ui| {
+                    columns[1].label(RichText::new("CONTROLS").font(mono(9.5)).color(FAINT));
+                    columns[1].add_space(6.0);
+                    card().show(&mut columns[1], |ui| {
                         egui::Grid::new("keybindings")
                             .num_columns(3)
                             .spacing([12.0, 8.0])
@@ -1601,7 +1511,7 @@ impl NesApp {
                                     };
                                     ui.label(RichText::new(text).size(13.0).color(ACCENT));
                                     if ui
-                                        .add(ghost_button(if this.pending_bind == Some(button) {
+                                        .add(quiet_button(if this.pending_bind == Some(button) {
                                             "Cancel"
                                         } else {
                                             "Rebind"
@@ -1618,7 +1528,7 @@ impl NesApp {
                                 }
                             });
                         ui.add_space(8.0);
-                        ui.separator();
+                        hairline(ui);
                         let names = this.pads.names();
                         if names.is_empty() {
                             ui.label(
@@ -1633,7 +1543,7 @@ impl NesApp {
                             for (index, name) in names.iter().take(2).enumerate() {
                                 ui.label(
                                     RichText::new(format!("Player {}: {}", index + 1, name))
-                                        .size(12.0)
+                                        .font(mono(10.5))
                                         .color(ACCENT),
                                 );
                             }
@@ -1642,290 +1552,356 @@ impl NesApp {
                             RichText::new(
                                 "Gamepad: D-pad or left stick to move, right face button = A, \
                                  bottom face button = B, Start and Select as labelled. Bumpers \
-                                 switch tabs and the Home button returns to the library.",
+                                 switch pages and the Home button closes the game window.",
                             )
                             .size(11.0)
-                            .color(MUTED),
+                            .color(FAINT),
                         );
-                        if ui.add(ghost_button("Restore default keys")).clicked() {
+                        if ui.add(gentle_button("Restore default keys")).clicked() {
                             this.settings.keymap = Settings::default().keymap;
                             this.settings_dirty = true;
                         }
                     });
 
-                columns[1].add_space(16.0);
-                columns[1].label(RichText::new("LIBRARY & DATA").size(11.0).color(MUTED));
-                columns[1].add_space(6.0);
-                egui::Frame::default()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(&mut columns[1], |ui| {
+                    columns[1].add_space(16.0);
+                    columns[1].label(RichText::new("LIBRARY & DATA").font(mono(9.5)).color(FAINT));
+                    columns[1].add_space(6.0);
+                    card().show(&mut columns[1], |ui| {
                         ui.label(
                             RichText::new(format!(
                                 "{} ROMs · {} save-state slots in use",
                                 this.settings.library.len(),
                                 count_slots(this.session.as_ref().map(|s| s.emulator.rom_id))
                             ))
-                            .size(12.0),
+                            .size(12.5),
                         );
                         let config = config_dir()
                             .map(|p| p.display().to_string())
                             .unwrap_or_else(|| "unavailable".into());
                         ui.label(
                             RichText::new(format!("Settings: {config}"))
-                                .size(11.0)
-                                .color(MUTED),
+                                .font(mono(9.5))
+                                .color(FAINT),
                         );
                         ui.label(
                             RichText::new("Settings and the library are saved automatically.")
                                 .size(11.0)
-                                .color(MUTED),
+                                .color(FAINT),
                         );
                     });
-            });
-        });
+                });
+            },
+        );
     }
+
+    // ---------------------------------------------------------------------
+    // Save states
+    // ---------------------------------------------------------------------
 
     fn draw_save_states(&mut self, ui: &mut egui::Ui) {
-        self.page(ui, "Save States", |this, ui| {
-            let Some(session) = this.session.as_ref() else {
+        self.page(
+            ui,
+            "Save States",
+            "Ten versioned slots per game, stored with the ROM fingerprint.",
+            |this, ui| {
+                let Some(session) = this.session.as_ref() else {
+                    card().show(ui, |ui| {
+                        ui.label(RichText::new("No game running").font(semibold(17.0)));
+                        ui.label(
+                            RichText::new(
+                                "Open a game first. States are kept per ROM and can be loaded \
+                                 from the Alt+R overlay while you play.",
+                            )
+                            .size(13.0)
+                            .color(MUTED),
+                        );
+                        if ui.add(accent_button("Import a game")).clicked() {
+                            this.open_rom_dialog();
+                        }
+                    });
+                    return;
+                };
+                let rom_id = session.emulator.rom_id;
                 ui.label(
-                    RichText::new("Load a ROM to use save states.")
-                        .size(14.0)
-                        .color(MUTED),
+                    RichText::new(format!(
+                        "{} — states are versioned and tied to this ROM.",
+                        session.title
+                    ))
+                    .size(13.0)
+                    .color(MUTED),
                 );
-                if ui.add(accent_button("Load ROM")).clicked() {
-                    this.open_rom_dialog();
-                }
-                return;
-            };
-            let rom_id = session.emulator.rom_id;
-            ui.label(
-                RichText::new(format!(
-                    "{} — states are versioned and tied to this ROM.",
-                    session.title
-                ))
-                .size(13.0)
-                .color(MUTED),
-            );
-            ui.add_space(8.0);
+                ui.add_space(10.0);
 
-            egui::Grid::new("slots")
-                .num_columns(4)
-                .spacing([14.0, 10.0])
-                .show(ui, |ui| {
-                    for slot in 0..10u8 {
-                        let path = state_dir().map(|dir| {
-                            dir.join(format!("{rom_id:016x}"))
-                                .join(format!("slot-{slot}.json"))
-                        });
-                        let meta = path.as_ref().and_then(|path| {
-                            if path.is_file() {
-                                save_state::read_meta(path).ok()
-                            } else {
-                                None
-                            }
-                        });
-
-                        ui.label(RichText::new(format!("Slot {slot}")).size(14.0).strong());
-                        if let Some(meta) = &meta {
-                            let note = if meta.version == save_state::SAVE_STATE_VERSION {
-                                format!(
-                                    "frame {} · saved {}",
-                                    meta.frame_count,
-                                    relative_time(meta.created_at)
-                                )
-                            } else {
-                                format!(
-                                    "unsupported version {} (this build: {})",
-                                    meta.version,
-                                    save_state::SAVE_STATE_VERSION
-                                )
-                            };
-                            ui.label(RichText::new(note).size(12.0).color(MUTED));
+                for slot in 0..10u8 {
+                    let path = state_dir().map(|dir| {
+                        dir.join(format!("{rom_id:016x}"))
+                            .join(format!("slot-{slot}.json"))
+                    });
+                    let meta = path.as_ref().and_then(|path| {
+                        if path.is_file() {
+                            save_state::read_meta(path).ok()
                         } else {
-                            ui.label(RichText::new("empty").size(12.0).color(MUTED));
+                            None
                         }
-                        if ui.add(ghost_button("Save")).clicked() {
-                            this.save_slot(slot);
-                        }
-                        ui.horizontal(|ui| {
-                            let can_load = meta
-                                .as_ref()
-                                .map(|m| m.version == save_state::SAVE_STATE_VERSION)
-                                .unwrap_or(false);
-                            ui.add_enabled_ui(can_load, |ui| {
-                                if ui.add(ghost_button("Load")).clicked() {
-                                    this.load_slot(slot);
-                                }
-                            });
-                            if meta.is_some() && ui.add(ghost_button("Delete")).clicked() {
-                                if let Some(path) = &path {
-                                    let _ = std::fs::remove_file(path);
-                                }
-                                this.status = Some(StatusMessage {
-                                    text: format!("Deleted slot {slot}."),
-                                    error: false,
-                                    shown_at: Instant::now(),
+                    });
+
+                    let mut save = false;
+                    let mut load = false;
+                    let mut delete = false;
+                    egui::Frame::default()
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(RADIUS)
+                        .inner_margin(egui::Margin::symmetric(18, 12))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{:02}", slot + 1))
+                                        .font(mono(13.0))
+                                        .color(if meta.is_some() { ACCENT } else { FAINT }),
+                                );
+                                ui.add_space(8.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(if meta.is_some() {
+                                            "Saved state"
+                                        } else {
+                                            "Empty slot"
+                                        })
+                                        .size(13.5)
+                                        .color(if meta.is_some() { TEXT } else { MUTED }),
+                                    );
+                                    let note = if let Some(meta) = &meta {
+                                        if meta.version == save_state::SAVE_STATE_VERSION {
+                                            format!(
+                                                "frame {} · saved {}",
+                                                meta.frame_count,
+                                                relative_time(meta.created_at)
+                                            )
+                                        } else {
+                                            format!(
+                                                "unsupported version {} (this build: {})",
+                                                meta.version,
+                                                save_state::SAVE_STATE_VERSION
+                                            )
+                                        }
+                                    } else {
+                                        "Press Save to capture the machine here.".to_string()
+                                    };
+                                    ui.label(RichText::new(note).font(mono(9.5)).color(FAINT));
                                 });
-                            }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.add(quiet_button("Delete")).clicked() {
+                                        delete = true;
+                                    }
+                                    let can_load = meta
+                                        .as_ref()
+                                        .map(|m| m.version == save_state::SAVE_STATE_VERSION)
+                                        .unwrap_or(false);
+                                    ui.add_enabled_ui(can_load, |ui| {
+                                        if ui.add(quiet_button("Load")).clicked() {
+                                            load = true;
+                                        }
+                                    });
+                                    if ui.add(quiet_button("Save")).clicked() {
+                                        save = true;
+                                    }
+                                });
+                            });
                         });
-                        ui.end_row();
+                    ui.add_space(6.0);
+
+                    if save {
+                        this.save_slot(slot);
                     }
-                });
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new(
-                    "States are JSON documents with a version field and a ROM fingerprint. \
-                     A state from another ROM or a newer format is rejected with an error.",
-                )
-                .size(11.0)
-                .color(MUTED),
-            );
-        });
+                    if load {
+                        this.load_slot(slot);
+                    }
+                    if delete {
+                        if let Some(path) = &path {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        this.status = Some(StatusMessage {
+                            text: format!("Deleted slot {}.", slot + 1),
+                            error: false,
+                            shown_at: Instant::now(),
+                        });
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "States are JSON documents with a version field and a ROM fingerprint. \
+                         A state from another ROM or a newer format is rejected with an error.",
+                    )
+                    .font(mono(9.5))
+                    .color(FAINT),
+                );
+            },
+        );
     }
+
+    // ---------------------------------------------------------------------
+    // Achievements
+    // ---------------------------------------------------------------------
 
     fn draw_achievements(&mut self, ui: &mut egui::Ui) {
-        self.page(ui, "Achievements", |this, ui| {
-            let unlocked = ACHIEVEMENTS
-                .iter()
-                .filter(|definition| this.settings.is_unlocked(definition.id))
-                .count();
-            ui.label(
-                RichText::new(format!("{unlocked} of {} unlocked", ACHIEVEMENTS.len()))
-                    .size(13.0)
-                    .color(MUTED),
-            );
-            ui.label(
-                RichText::new(
-                    "Only generic events that NES Core tracks are listed. There are no \
-                     game-specific achievements.",
-                )
-                .size(11.0)
-                .color(MUTED),
-            );
-            ui.add_space(12.0);
-
-            for definition in ACHIEVEMENTS {
-                let record = this
-                    .settings
-                    .achievements
+        self.page(
+            ui,
+            "Achievements",
+            "Only generic events that NES Core can verify. No game-specific unlocks.",
+            |this, ui| {
+                let unlocked = ACHIEVEMENTS
                     .iter()
-                    .find(|record| record.id == definition.id);
-                egui::Frame::default()
-                    .fill(if record.is_some() { CARD } else { PANEL })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if record.is_some() { ACCENT_DIM } else { BORDER },
-                    ))
-                    .inner_margin(egui::Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().rect_filled(
-                                rect,
-                                RADIUS,
-                                if record.is_some() { ACCENT } else { BORDER },
-                            );
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(definition.name)
-                                        .size(15.0)
-                                        .strong()
-                                        .color(if record.is_some() { TEXT } else { MUTED }),
+                    .filter(|definition| this.settings.is_unlocked(definition.id))
+                    .count();
+                let fraction = unlocked as f32 / ACHIEVEMENTS.len() as f32;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{unlocked} of {}", ACHIEVEMENTS.len()))
+                            .font(semibold(26.0))
+                            .color(TEXT),
+                    );
+                    ui.label(RichText::new("unlocked").size(12.0).color(MUTED));
+                });
+                ui.add_space(10.0);
+                let (track, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(track, PILL, Color32::from_white_alpha(12));
+                let mut filled = track;
+                filled.set_width(track.width() * fraction);
+                ui.painter().rect_filled(filled, PILL, ACCENT);
+                ui.add_space(20.0);
+
+                for definition in ACHIEVEMENTS {
+                    let record = this
+                        .settings
+                        .achievements
+                        .iter()
+                        .find(|record| record.id == definition.id);
+                    let unlocked = record.is_some();
+                    egui::Frame::default()
+                        .fill(if unlocked { CARD } else { PANEL })
+                        .stroke(Stroke::new(1.0, if unlocked { ACCENT_DIM } else { BORDER }))
+                        .corner_radius(RADIUS)
+                        .inner_margin(egui::Margin::symmetric(18, 14))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (dot, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    dot,
+                                    PILL,
+                                    if unlocked { ACCENT } else { BORDER },
                                 );
-                                ui.label(
-                                    RichText::new(definition.description)
-                                        .size(12.0)
-                                        .color(MUTED),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let note = if let Some(record) = record {
-                                    format!("Unlocked {}", relative_time(record.unlocked_at))
-                                } else {
-                                    "Locked".to_string()
-                                };
-                                ui.label(
-                                    RichText::new(note).size(11.0).color(if record.is_some() {
-                                        OK
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(definition.name)
+                                            .font(semibold(15.0))
+                                            .color(if unlocked { TEXT } else { MUTED }),
+                                    );
+                                    ui.label(
+                                        RichText::new(definition.description)
+                                            .size(12.0)
+                                            .color(MUTED),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let note = if let Some(record) = record {
+                                        format!("Unlocked {}", relative_time(record.unlocked_at))
                                     } else {
-                                        MUTED
-                                    }),
-                                );
+                                        "Locked".to_string()
+                                    };
+                                    ui.label(
+                                        RichText::new(note).font(mono(9.5)).color(if unlocked {
+                                            OK
+                                        } else {
+                                            FAINT
+                                        }),
+                                    );
+                                });
                             });
                         });
-                    });
-                ui.add_space(8.0);
-            }
-        });
+                    ui.add_space(8.0);
+                }
+            },
+        );
     }
 
+    // ---------------------------------------------------------------------
+    // About
+    // ---------------------------------------------------------------------
+
     fn draw_about(&mut self, ui: &mut egui::Ui) {
-        self.page(ui, "About", |_this, ui| {
-            ui.label(RichText::new("NES Core").size(30.0).strong().color(TEXT));
-            ui.label(
-                RichText::new(format!("Version {VERSION} · MIT licensed"))
-                    .size(13.0)
-                    .color(MUTED),
-            );
-            ui.add_space(14.0);
-            ui.label(
-                RichText::new(
-                    "NES Core is an independent, open-source emulator for the Nintendo \
-                     Entertainment System / Famicom. It implements the 2A03 CPU, PPU, APU, \
-                     controllers, cartridge mappers and a desktop interface in Rust. It is \
-                     not affiliated with, endorsed by, or licensed by Nintendo.",
-                )
-                .size(13.0),
-            );
-            ui.add_space(12.0);
-            for (heading, body) in [
-                (
-                    "Hardware emulation",
-                    "Ricoh 2A03 CPU with the documented instruction set, cycle accounting, \
-                     NMI/IRQ and DMA; PPU with background, sprites, scrolling, palettes and \
-                     NMI; APU with two pulses, triangle, noise and DMC; two controller ports.",
-                ),
-                (
-                    "Cartridges",
-                    "iNES and NES 2.0 headers, PRG/CHR mapping, PRG RAM and battery-backed \
-                     RAM in memory, and 73 mappers (see the Import page for the list).",
-                ),
-                (
-                    "Desktop features",
-                    "Library, ROM import and drag-and-drop, save states, rebindable keyboard \
-                     controls, audio volume, scaling options, fullscreen, pause, reset and \
-                     performance readouts.",
-                ),
-                (
-                    "Known limitations",
-                    "No gamepad input, no rewinding, no netplay and no per-dot \
-                     mid-scanline raster effects. MMC5 and VRC6 expansion audio, MMC5 fill \
-                     mode and PAL timing are emulated; per-dot raster tricks are not. Some \
-                     games are not compatible; see the notes in the repository.",
-                ),
-            ] {
-                ui.label(RichText::new(heading).size(14.0).strong().color(ACCENT));
-                ui.label(RichText::new(body).size(12.0).color(MUTED));
-                ui.add_space(10.0);
-            }
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "No ROMs, BIOS files or commercial artwork are distributed with NES Core.",
-                )
-                .size(11.0)
-                .color(MUTED),
-            );
-            ui.label(
-                RichText::new("https://github.com/arpitgoswami/nes-core")
-                    .size(11.0)
-                    .color(MUTED),
-            );
-        });
+        self.page(
+            ui,
+            "About",
+            "An independent NES/Famicom emulator, written in Rust.",
+            |_this, ui| {
+                ui.label(
+                    RichText::new(format!("Version {VERSION} · MIT licensed"))
+                        .font(mono(10.0))
+                        .color(MUTED),
+                );
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new(
+                        "NES Core implements the 2A03 CPU, PPU, APU, controllers, cartridge \
+                         mappers and a desktop interface in Rust. It is not affiliated with, \
+                         endorsed by, or licensed by Nintendo.",
+                    )
+                    .size(13.5)
+                    .color(TEXT),
+                );
+                ui.add_space(20.0);
+                for (heading, body) in [
+                    (
+                        "Hardware emulation",
+                        "Ricoh 2A03 CPU with the documented instruction set, cycle accounting, \
+                         NMI/IRQ and DMA; PPU with background, sprites, scrolling, palettes and \
+                         NMI; APU with two pulses, triangle, noise and DMC; two controller ports.",
+                    ),
+                    (
+                        "Cartridges",
+                        "iNES and NES 2.0 headers, PRG/CHR mapping, PRG RAM and battery-backed \
+                         RAM in memory, and 73 mappers (see the Import page for the list).",
+                    ),
+                    (
+                        "Desktop features",
+                        "Sidebar launcher, ROM import and drag-and-drop, a separate game window, \
+                         an Alt+R overlay with save states and cheats, rebindable keyboard \
+                         controls, gamepad support, audio volume, scaling options, fullscreen, \
+                         pause, reset and performance readouts.",
+                    ),
+                    (
+                        "Known limitations",
+                        "No rewinding, no netplay and no per-dot mid-scanline raster effects. \
+                         MMC5 and VRC6 expansion audio, MMC5 fill mode and PAL timing are \
+                         emulated; per-dot raster tricks are not. Some games are not compatible.",
+                    ),
+                ] {
+                    ui.label(RichText::new(heading).font(mono(9.5)).color(ACCENT));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(body).size(12.5).color(MUTED));
+                    ui.add_space(14.0);
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "No ROMs, BIOS files or commercial artwork are distributed with NES Core.",
+                    )
+                    .font(mono(9.5))
+                    .color(FAINT),
+                );
+                ui.label(
+                    RichText::new("github.com/arpitgoswami/nes-core")
+                        .font(mono(9.5))
+                        .color(FAINT),
+                );
+            },
+        );
     }
 
     fn draw_toast(&mut self, ctx: &egui::Context) {
@@ -1945,6 +1921,7 @@ impl NesApp {
                 egui::Frame::default()
                     .fill(PANEL)
                     .stroke(Stroke::new(1.0, color))
+                    .corner_radius(RADIUS)
                     .inner_margin(egui::Margin::symmetric(16, 12))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1974,15 +1951,10 @@ impl eframe::App for NesApp {
         self.handle_pad_nav(navs);
         self.pump(&ctx);
 
-        let hide_chrome = self.settings.fullscreen && self.view == View::Game;
-        if !hide_chrome {
-            self.draw_topbar(ui);
-        }
+        self.draw_sidebar(ui);
         self.draw_view(ui);
-
-        if !hide_chrome {
-            self.draw_toast(&ctx);
-        }
+        self.draw_toast(&ctx);
+        self.show_game_window(&ctx);
 
         if self.settings_dirty && self.last_settings_save.elapsed() > Duration::from_secs(2) {
             self.save_settings();
@@ -2003,10 +1975,6 @@ impl eframe::App for NesApp {
             ctx.request_repaint_after(Duration::from_millis(idle));
         }
     }
-}
-
-fn session_is_fast(session: Option<&Session>) -> bool {
-    session.map(|session| session.fast_forward).unwrap_or(false)
 }
 
 fn changed(response: egui::Response, dirty: &mut bool) {
@@ -2061,8 +2029,15 @@ fn truncate(text: &str, max: usize) -> String {
     result
 }
 
-/// Draws one game tile. The focused tile is larger and gets a bright outline
-/// and glow; the others sit slightly smaller and dimmer.
+fn gentle_button(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.into()).font(mono(10.0)).color(MUTED))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(PILL)
+        .min_size(Vec2::new(0.0, 28.0))
+}
+
+/// Draws one game tile. The focused tile lifts, glows and turns its title cream.
 fn paint_game_tile(
     ui: &mut egui::Ui,
     slot: egui::Rect,
@@ -2070,25 +2045,27 @@ fn paint_game_tile(
     texture: Option<egui::TextureHandle>,
     focus: f32,
 ) {
-    let painter = ui.painter_at(slot.expand(14.0));
-    let focused = focus > 0.5;
-    let size = Vec2::new(198.0 + 28.0 * focus, 236.0 + 32.0 * focus);
-    let tile = egui::Rect::from_center_size(egui::pos2(slot.center().x, slot.top() + 150.0), size);
-    let radius = egui::CornerRadius::same(18);
+    let painter = ui.painter_at(slot.expand(20.0));
+    let size = Vec2::new(192.0 + 12.0 * focus, 244.0 + 16.0 * focus);
+    let tile = egui::Rect::from_center_size(
+        egui::pos2(slot.center().x, slot.top() + 28.0 + size.y / 2.0),
+        size,
+    );
+    let radius = egui::CornerRadius::same(14);
 
     if focus > 0.02 {
-        for layer in 1..=6u8 {
-            let grow = f32::from(layer) * 2.5;
+        for layer in 1..=5u8 {
+            let grow = f32::from(layer) * 3.0;
             painter.rect_stroke(
                 tile.expand(grow),
-                egui::CornerRadius::same(18 + layer * 2),
+                egui::CornerRadius::same(14 + layer * 2),
                 Stroke::new(
                     2.0,
                     Color32::from_rgba_unmultiplied(
-                        70,
-                        140,
                         255,
-                        ((44 - layer * 6) as f32 * focus) as u8,
+                        107,
+                        61,
+                        ((30 - layer * 5) as f32 * focus) as u8,
                     ),
                 ),
                 egui::StrokeKind::Outside,
@@ -2097,7 +2074,7 @@ fn paint_game_tile(
     }
 
     let accent = artwork::accent_for(entry.rom_id);
-    painter.rect_filled(tile, radius, accent.gamma_multiply(0.28));
+    painter.rect_filled(tile, radius, accent.gamma_multiply(0.24));
     if let Some(texture) = texture {
         // Fill the portrait tile from the middle of the landscape cover.
         let aspect = tile.width() / tile.height();
@@ -2106,72 +2083,110 @@ fn paint_game_tile(
         let u0 = (1.0 - visible) / 2.0;
         painter.image(
             texture.id(),
-            tile.shrink(2.0),
+            tile.shrink(1.0),
             egui::Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u0 + visible, 1.0)),
             Color32::WHITE,
         );
     } else {
-        painter.circle_filled(
-            tile.center() + Vec2::new(0.0, -20.0),
-            tile.width() * 0.34,
-            accent.gamma_multiply(0.45),
-        );
-        painter.circle_filled(
-            tile.center() + Vec2::new(0.0, -20.0),
-            tile.width() * 0.22,
-            accent.gamma_multiply(0.75),
-        );
-        let initial = entry
-            .title
-            .chars()
-            .next()
-            .unwrap_or('?')
-            .to_uppercase()
-            .to_string();
-        painter.text(
-            tile.center() + Vec2::new(0.0, -20.0),
-            Align2::CENTER_CENTER,
-            initial,
-            semibold(if focused { 64.0 } else { 56.0 }),
-            Color32::WHITE,
-        );
-        painter.text(
-            tile.left_bottom() + Vec2::new(16.0, -14.0),
-            Align2::LEFT_BOTTOM,
-            "NES",
-            semibold(12.0),
-            Color32::from_white_alpha(150),
-        );
+        paint_generated_cover(&painter, tile, accent, &entry.title);
     }
     painter.rect_filled(
         tile,
         radius,
-        Color32::from_black_alpha((70.0 * (1.0 - focus)) as u8),
+        Color32::from_black_alpha((60.0 * (1.0 - focus)) as u8),
     );
     painter.rect_stroke(
         tile,
         radius,
         Stroke::new(
-            1.0 + 2.0 * focus,
-            Color32::from_white_alpha((24.0 + 231.0 * focus) as u8),
+            1.0 + focus,
+            Color32::from_white_alpha((22.0 + 90.0 * focus) as u8),
         ),
         egui::StrokeKind::Inside,
     );
 
     painter.text(
-        egui::pos2(tile.center().x, tile.bottom() + 16.0),
+        egui::pos2(tile.center().x, tile.bottom() + 18.0),
         Align2::CENTER_TOP,
         truncate(&entry.title, 24),
-        if focused {
-            semibold(15.0)
+        if focus > 0.5 {
+            semibold(14.0)
         } else {
-            FontId::proportional(13.0)
+            egui::FontId::proportional(12.5)
         },
-        if focused { TEXT } else { MUTED },
+        if focus > 0.5 { TEXT } else { MUTED },
+    );
+    if focus > 0.5 {
+        painter.text(
+            egui::pos2(tile.center().x, tile.bottom() + 38.0),
+            Align2::CENTER_TOP,
+            "ENTER TO PLAY",
+            mono(8.5),
+            FAINT,
+        );
+    }
+}
+
+fn paint_cover(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    texture: Option<&egui::TextureHandle>,
+    accent: Color32,
+    title: &str,
+) {
+    let radius = egui::CornerRadius::same(16);
+    painter.rect_filled(rect, radius, accent.gamma_multiply(0.30));
+    if let Some(texture) = texture {
+        painter.image(
+            texture.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        paint_generated_cover(painter, rect, accent, title);
+    }
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, Color32::from_white_alpha(20)),
+        egui::StrokeKind::Inside,
     );
 }
 
-/// Eases the backdrop tint towards `target` so it changes smoothly between games.
+fn paint_generated_cover(painter: &egui::Painter, rect: egui::Rect, accent: Color32, title: &str) {
+    let radius = egui::CornerRadius::same(16);
+    painter.rect_filled(rect, radius, accent.gamma_multiply(0.22));
+    for step in 0..10 {
+        let radius = rect.width() * (0.30 + step as f32 * 0.045);
+        painter.circle_filled(
+            egui::pos2(rect.center().x, rect.center().y - rect.height() * 0.04),
+            radius,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 5),
+        );
+    }
+    let initial = title
+        .chars()
+        .next()
+        .unwrap_or('?')
+        .to_uppercase()
+        .to_string();
+    painter.text(
+        egui::pos2(rect.center().x, rect.center().y - rect.height() * 0.05),
+        Align2::CENTER_CENTER,
+        initial,
+        semibold((rect.height() * 0.38).clamp(28.0, 96.0)),
+        Color32::WHITE,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 16.0, rect.bottom() - 14.0),
+        Align2::LEFT_BOTTOM,
+        "NES",
+        mono(9.0),
+        Color32::from_white_alpha(170),
+    );
+}
+
 fn animated_tint(ctx: &egui::Context, target: Color32) -> Color32 {
     let channel = |name: &str, value: u8| {
         ctx.animate_value_with_time(
@@ -2188,55 +2203,54 @@ fn animated_tint(ctx: &egui::Context, target: Color32) -> Color32 {
     )
 }
 
-/// A small pill describing one input, like the hints along a console menu.
 fn hint_chip(ui: &mut egui::Ui, key: &str, action: &str) {
     egui::Frame::NONE
-        .fill(Color32::from_white_alpha(14))
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(30)))
+        .fill(Color32::from_white_alpha(7))
+        .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(PILL)
-        .inner_margin(egui::Margin::symmetric(12, 6))
+        .inner_margin(egui::Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(key).font(semibold(12.0)).color(TEXT));
-                ui.label(RichText::new(action).size(12.0).color(MUTED));
+                ui.label(RichText::new(key).font(mono(9.5)).color(ACCENT));
+                ui.label(RichText::new(action).font(mono(9.5)).color(MUTED));
             });
         });
 }
 
 fn paint_add_tile(ui: &mut egui::Ui, slot: egui::Rect, hovered: bool) {
-    let painter = ui.painter_at(slot.expand(14.0));
+    let painter = ui.painter_at(slot.expand(16.0));
     let tile = egui::Rect::from_center_size(
-        egui::pos2(slot.center().x, slot.top() + 150.0),
-        Vec2::new(198.0, 236.0),
+        egui::pos2(slot.center().x, slot.top() + 28.0 + 122.0),
+        Vec2::new(192.0, 244.0),
     );
-    let radius = egui::CornerRadius::same(18);
+    let radius = egui::CornerRadius::same(14);
     painter.rect_filled(
         tile,
         radius,
-        Color32::from_white_alpha(if hovered { 22 } else { 10 }),
+        Color32::from_white_alpha(if hovered { 14 } else { 6 }),
     );
     painter.rect_stroke(
         tile,
         radius,
         Stroke::new(
-            if hovered { 2.0 } else { 1.0 },
-            Color32::from_white_alpha(if hovered { 140 } else { 40 }),
+            if hovered { 1.5 } else { 1.0 },
+            Color32::from_white_alpha(if hovered { 90 } else { 26 }),
         ),
         egui::StrokeKind::Inside,
     );
     painter.text(
-        tile.center() + Vec2::new(0.0, -10.0),
+        tile.center() + Vec2::new(0.0, -12.0),
         Align2::CENTER_CENTER,
         "+",
-        semibold(56.0),
+        semibold(44.0),
         if hovered { TEXT } else { MUTED },
     );
     painter.text(
-        tile.center() + Vec2::new(0.0, 36.0),
+        tile.center() + Vec2::new(0.0, 30.0),
         Align2::CENTER_CENTER,
-        "Add game",
-        FontId::proportional(14.0),
+        "Import a game",
+        mono(9.5),
         if hovered { TEXT } else { MUTED },
     );
 }
