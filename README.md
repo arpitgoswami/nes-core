@@ -7,7 +7,7 @@ NES Core is a standalone emulator, not a launcher for another emulator. The
 CPU, PPU, APU, memory bus, controller handling, cartridge parsing and mapper
 implementations are contained in this repository. The application opens iNES
 and NES 2.0 `.nes` files that the user already owns, renders them, accepts
-keyboard input and produces audio.
+keyboard and gamepad input and produces audio.
 
 [Live progress dashboard](https://arpitgoswami.github.io/nes-core/) ·
 [Releases](https://github.com/arpitgoswami/nes-core/releases) ·
@@ -24,10 +24,9 @@ keyboard input and produces audio.
 
 - [At a glance](#at-a-glance)
 - [Project status](#project-status)
-  - [Levels](#levels)
-  - [Completion bands](#completion-bands)
 - [Releases and downloads](#releases-and-downloads)
 - [Features](#features)
+- [Desktop experience](#desktop-experience)
 - [Accuracy boundaries](#accuracy-boundaries)
 - [Installation](#installation)
 - [Building from source](#building-from-source)
@@ -46,7 +45,7 @@ keyboard input and produces audio.
 | --- | --- |
 | Language | Rust 2021, minimum version 1.80 |
 | Interface | egui desktop application with a wgpu-backed renderer |
-| Version | `0.5.0` in `Cargo.toml`; source on `main`, not yet tagged |
+| Version | `0.6.0` in `Cargo.toml`; source on `main`, not yet tagged |
 | Completion | 65 percent on the project scale, level 6.5 of 10 |
 | Tests | 102 passing: 97 across nine integration files plus 5 unit tests in the app |
 | Mappers | 73 iNES mapper ids: 16 hand-written boards plus 57 through a shared extra-board engine |
@@ -101,7 +100,7 @@ needed before a v1.0 claim could be made.
 
 Two states exist and are reported separately.
 
-**Current source.** Version `0.5.0` is on `main`. It carries no tag and no
+**Current source.** Version `0.6.0` is on `main`. It carries no tag and no
 published binary.
 
 **Published releases.** The tagged releases are v0.1.0, v0.2.0 and v0.3.0.
@@ -143,7 +142,7 @@ game behaves correctly.
 | Audio output | Implemented | cpal on Windows and macOS; runtime-loaded ALSA on Linux, so no development headers are required |
 | Save states | Implemented | Versioned JSON format, ROM fingerprint check, ten slots per ROM, atomic writes |
 | Settings and library | Implemented | Persisted in the per-user configuration directory |
-| GUI | Implemented | Dark desktop interface with library, game view, settings, save states, achievements and about |
+| GUI | Implemented | Dark desktop interface with a left navigation rail, a library with cover art, a separate game window with an Alt+R overlay, settings, save states, achievements and about |
 | Gamepad input | Implemented | Up to two controllers through `gilrs`: D-pad or left stick, menu navigation, bumpers switch tabs. Fixed layout; untested on real hardware |
 | Cheats | Implemented | Game Genie codes (6 and 8 letters), RAM freeze codes and a memory search, saved per game |
 | PAL timing | Implemented | Header-detected PAL runs 312 scanlines at 3.2 dots per CPU cycle and 50.007 Hz |
@@ -197,6 +196,34 @@ AC-coupled signal; the VRC6 linear 6-bit DAC is scaled to a comparable level.
 Both are approximations of the analogue output stage rather than measured
 models.
 
+## Desktop experience
+
+NES Core behaves like a store client rather than a single monolithic window:
+
+- **Left navigation rail.** The main window is a launcher. A 264 px sidebar
+  holds the brand mark, an **Import a game** button, grouped navigation
+  (Play, Tools, More) and a persistent status line (audio, controllers,
+  version). Content fills the rest of the window.
+- **Library.** A cover-story hero for the focused game sets the type, shows
+  mapper and play time as specs, and offers **Play** / **Remove**. A
+  horizontal shelf of quieter game tiles sits below. Clicking a tile plays it.
+- **Separate game window.** Booting a game opens its own native window with
+  the framebuffer, scaling, fullscreen and FPS readout. The main window stays
+  a launcher, the way a store client behaves. There is no in-window
+  "Now Playing" section.
+- **Alt+R overlay.** Press <kbd>Alt</kbd>+<kbd>R</kbd> (or click the hint) in
+  the game window to bring a minimal, zero-radius overlay into the top-left
+  corner with pause/resume, reset, fullscreen, ten save-state slots (save on
+  top, load below), cheats and audio. Press <kbd>Alt</kbd>+<kbd>R</kbd> again
+  or <kbd>Escape</kbd> to close it.
+- **Stop button.** While a game is running, the library card's button reads
+  **Stop** instead of **Play**; pressing it closes the game window and stops
+  emulation and audio.
+- **Hotkeys.** <kbd>1</kbd> saves to slot 0 and <kbd>2</kbd> loads slot 0 in
+  addition to <kbd>F5</kbd> / <kbd>F8</kbd>. <kbd>Space</kbd> pauses,
+  <kbd>F2</kbd> resets, <kbd>F11</kbd> toggles fullscreen, <kbd>Escape</kbd>
+  closes the overlay or leaves fullscreen.
+
 ## Screenshots
 
 No screenshots are committed. The interface has been compiled and its emulation
@@ -248,10 +275,10 @@ Further detail, including CI artifacts and headless notes, is provided in
 ## Usage
 
 1. Start NES Core. The library opens with no ROM loaded.
-2. Choose **Load ROM** or press <kbd>Ctrl</kbd>+<kbd>O</kbd> and select a `.nes`
+2. Choose **Import a game** or press <kbd>Ctrl</kbd>+<kbd>O</kbd> and select a `.nes`
    file, or drop a file onto the window.
-3. The game starts immediately. Invalid headers, truncated files and unsupported
-   mappers produce an error message instead of a crash.
+3. The game starts immediately in its own window. Invalid headers, truncated
+   files and unsupported mappers produce an error message instead of a crash.
 
 ROMs and artwork remain on the local machine. A library card uses
 `<rom name>.png` or `<rom name>.jpg` beside the ROM when present, and otherwise
@@ -275,10 +302,12 @@ Emulator shortcuts:
 | --- | --- |
 | <kbd>Space</kbd> | Pause or resume |
 | <kbd>F2</kbd> | Reset console |
-| <kbd>F5</kbd> | Save slot 0 |
-| <kbd>F8</kbd> | Load slot 0 |
+| <kbd>F5</kbd> / <kbd>1</kbd> | Save slot 0 |
+| <kbd>F8</kbd> / <kbd>2</kbd> | Load slot 0 |
 | <kbd>F11</kbd> | Toggle fullscreen |
+| <kbd>Alt</kbd>+<kbd>R</kbd> | Open the game overlay |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open a ROM |
+| <kbd>Escape</kbd> | Close overlay or leave fullscreen |
 
 Gamepads work without setup (up to two, in the order they connect). The D-pad or
 left stick moves, the right face button is A and the bottom face button is B,
@@ -287,7 +316,8 @@ bottom face button confirms and the Home button returns to the library.
 
 ### Cheats
 
-Open **Cheats** while a game is running. Two kinds of code are accepted:
+Open **Cheats** while a game is running, or use the quick field in the
+Alt+R overlay. Two kinds of code are accepted:
 
 - **Game Genie**, six or eight letters such as `SXIOPO`, patch what the CPU reads
   from the cartridge. Eight-letter codes carry a compare value and only apply
@@ -359,7 +389,7 @@ Planned work, in no strict order:
 ```
 src/
   main.rs           Desktop entry point and native window options
-  app/              egui application: library, game screen, settings, save states
+  app/              egui application: library, game window, settings, save states
   emulator/         Joins CPU and bus, runs frames, pulls audio
   cpu/              6502 core and the opcode table
   bus/              CPU memory map, PPU and APU register routing, DMA
