@@ -436,10 +436,10 @@ impl NesApp {
         if pressed(egui::Key::F2) {
             self.reset_console();
         }
-        if pressed(egui::Key::F5) {
+        if pressed(egui::Key::F5) || pressed(egui::Key::Num1) {
             self.save_slot(0);
         }
-        if pressed(egui::Key::F8) {
+        if pressed(egui::Key::F8) || pressed(egui::Key::Num2) {
             self.load_slot(0);
         }
     }
@@ -929,6 +929,7 @@ impl NesApp {
 
         let mut play: Option<PathBuf> = None;
         let mut remove: Option<PathBuf> = None;
+        let mut stop_running = false;
         let mut import = false;
 
         if let Some(entry) = entries.get(self.library_focus) {
@@ -980,9 +981,13 @@ impl NesApp {
                                 );
                                 ui.add_space(18.0);
                                 ui.horizontal(|ui| {
-                                    let label = if running { "Resume" } else { "Play" };
+                                    let label = if running { "Stop" } else { "Play" };
                                     if ui.add_sized([132.0, 38.0], accent_button(label)).clicked() {
-                                        action_play = true;
+                                        if running {
+                                            stop_running = true;
+                                        } else {
+                                            action_play = true;
+                                        }
                                     }
                                     if ui.add(ghost_button("Remove")).clicked() {
                                         action_remove = true;
@@ -1114,7 +1119,13 @@ impl NesApp {
         if import {
             self.open_rom_dialog();
         }
-        if let Some(path) = remove {
+        if stop_running {
+            self.close_game_window();
+            self.session = None;
+            self.audio.clear();
+            self.settings_dirty = true;
+            self.save_settings();
+        } else if let Some(path) = remove {
             self.remove_entry(path);
         } else if let Some(path) = play {
             self.play_entry(path);

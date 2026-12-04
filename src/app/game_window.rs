@@ -32,7 +32,6 @@ enum Action {
     ToggleCheat(usize, bool),
     Muted(bool),
     Volume(f32),
-    Fast(bool),
 }
 
 impl NesApp {
@@ -186,7 +185,6 @@ impl NesApp {
         let title = session.title.clone();
         let mapper = session.mapper.to_uppercase();
         let paused = session.paused;
-        let fast = session.fast_forward;
         let fps = session.fps;
         let rom_id = session.emulator.rom_id;
 
@@ -202,19 +200,18 @@ impl NesApp {
         let mut quick = std::mem::take(&mut self.quick_cheat);
         let mut mute_local = muted;
         let mut volume_local = volume;
-        let mut fast_local = fast;
         let mut actions: Vec<Action> = Vec::new();
 
         egui::Area::new(egui::Id::unique("game-overlay"))
-            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 14.0))
+            .anchor(Align2::LEFT_TOP, Vec2::new(14.0, 14.0))
             .order(egui::Order::Foreground)
             .show(&ctx, |ui| {
                 ui.set_width(max_width);
                 egui::Frame::default()
                     .fill(Color32::from_rgba_unmultiplied(12, 12, 16, 247))
                     .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(RADIUS_LG)
-                    .inner_margin(Margin::same(18))
+                    .corner_radius(CornerRadius::ZERO)
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         // Header: title, state, and the transport controls.
                         ui.horizontal(|ui| {
@@ -369,17 +366,12 @@ impl NesApp {
                             if ui.checkbox(&mut mute_local, "Mute").changed() {
                                 actions.push(Action::Muted(mute_local));
                             }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.checkbox(&mut fast_local, "Fast forward").changed() {
-                                    actions.push(Action::Fast(fast_local));
-                                }
-                            });
                         });
 
                         ui.add_space(10.0);
                         ui.label(
                             RichText::new(
-                                "Alt+R close   ·   F5 save   ·   F8 load   ·   F11 fullscreen   ·   Space pause",
+                                "Alt+R close   ·   1 save   ·   2 load   ·   F11 fullscreen   ·   Space pause",
                             )
                             .font(mono(8.5))
                             .color(FAINT),
@@ -434,11 +426,6 @@ impl NesApp {
                     self.settings_dirty = true;
                     if let Some(session) = self.session.as_mut() {
                         session.emulator.set_volume(value);
-                    }
-                }
-                Action::Fast(value) => {
-                    if let Some(session) = self.session.as_mut() {
-                        session.fast_forward = value;
                     }
                 }
             }
@@ -497,7 +484,7 @@ fn slot_chip(ui: &mut egui::Ui, slot: u8, filled: bool, enabled: bool) -> egui::
     };
     painter.rect_filled(
         rect,
-        CornerRadius::same(7),
+        CornerRadius::same(2),
         if usable {
             fill
         } else {
@@ -506,7 +493,7 @@ fn slot_chip(ui: &mut egui::Ui, slot: u8, filled: bool, enabled: bool) -> egui::
     );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(7),
+        CornerRadius::same(2),
         Stroke::new(
             1.0,
             if filled {

@@ -25,11 +25,11 @@ pub const ERROR: Color32 = Color32::from_rgb(255, 106, 106);
 pub const OK: Color32 = Color32::from_rgb(123, 216, 143);
 
 /// Corner radius used for cards and panels.
-pub const RADIUS: CornerRadius = CornerRadius::same(14);
+pub const RADIUS: CornerRadius = CornerRadius::same(4);
 /// Larger radius for hero surfaces.
-pub const RADIUS_LG: CornerRadius = CornerRadius::same(20);
-/// Fully rounded ends for buttons and tabs.
-pub const PILL: CornerRadius = CornerRadius::same(255);
+pub const RADIUS_LG: CornerRadius = CornerRadius::same(6);
+/// Slightly rounded ends for buttons and tabs.
+pub const PILL: CornerRadius = CornerRadius::same(4);
 /// Registers the bundled Inter typeface (SIL OFL, see `assets/fonts`).
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -108,7 +108,7 @@ pub fn apply(ctx: &egui::Context) {
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
-        widget.corner_radius = CornerRadius::same(10);
+        widget.corner_radius = CornerRadius::same(3);
     }
     visuals.widgets.open.bg_fill = CARD;
     visuals.widgets.open.weak_bg_fill = CARD;
@@ -160,7 +160,7 @@ pub fn quiet_button(text: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.into()).font(mono(11.0)).color(MUTED))
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(2))
         .min_size(Vec2::new(0.0, 24.0))
 }
 
@@ -206,7 +206,7 @@ pub fn nav_item(ui: &mut Ui, index: &str, label: &str, active: bool) -> Response
     );
     let painter = ui.painter();
     if active {
-        painter.rect_filled(rect, CornerRadius::same(10), Color32::from_white_alpha(9));
+        painter.rect_filled(rect, CornerRadius::same(3), Color32::from_white_alpha(9));
         let bar = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 1.0, rect.center().y),
             Vec2::new(2.0, 16.0),
@@ -215,7 +215,7 @@ pub fn nav_item(ui: &mut Ui, index: &str, label: &str, active: bool) -> Response
     } else if hover > 0.0 {
         painter.rect_filled(
             rect,
-            CornerRadius::same(10),
+            CornerRadius::same(3),
             Color32::from_white_alpha((10.0 * hover) as u8),
         );
     }
