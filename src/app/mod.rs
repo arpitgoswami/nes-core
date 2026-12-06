@@ -122,6 +122,10 @@ pub struct NesApp {
     game_opened_at: Instant,
     /// Code typed into the overlay's quick-add field.
     quick_cheat: String,
+    /// Slot used by F5 and F8, and highlighted in the overlay.
+    selected_slot: u8,
+    /// True while the overlay's cheat field has keyboard focus.
+    overlay_typing: bool,
 }
 
 impl NesApp {
@@ -158,6 +162,8 @@ impl NesApp {
             overlay_since: Instant::now(),
             game_opened_at: Instant::now(),
             quick_cheat: String::new(),
+            selected_slot: 0,
+            overlay_typing: false,
         }
     }
 
@@ -352,6 +358,7 @@ impl NesApp {
         }
         self.game_window = true;
         self.overlay_open = false;
+        self.overlay_typing = false;
         self.game_opened_at = Instant::now();
     }
 
@@ -363,11 +370,13 @@ impl NesApp {
         self.audio.clear();
         self.game_window = false;
         self.overlay_open = false;
+        self.overlay_typing = false;
         self.settings_dirty = true;
     }
 
     fn toggle_overlay(&mut self) {
         self.overlay_open = !self.overlay_open;
+        self.overlay_typing = false;
         self.overlay_since = Instant::now();
     }
 
@@ -417,6 +426,7 @@ impl NesApp {
         if pressed(egui::Key::Escape) {
             if self.overlay_open {
                 self.overlay_open = false;
+                self.overlay_typing = false;
             } else if self.settings.fullscreen {
                 self.set_game_fullscreen(ctx, false);
             }
@@ -424,7 +434,7 @@ impl NesApp {
 
         // While the overlay or a text field owns the keyboard, the game keeps
         // its hands off the keys so typing a cheat never moves the player.
-        if self.overlay_open || ctx.egui_wants_keyboard_input() {
+        if self.overlay_typing || ctx.egui_wants_keyboard_input() {
             return;
         }
         if pressed(egui::Key::Space) {
@@ -437,10 +447,10 @@ impl NesApp {
             self.reset_console();
         }
         if pressed(egui::Key::F5) || pressed(egui::Key::Num1) {
-            self.save_slot(0);
+            self.save_slot(self.selected_slot);
         }
         if pressed(egui::Key::F8) || pressed(egui::Key::Num2) {
-            self.load_slot(0);
+            self.load_slot(self.selected_slot);
         }
     }
 
@@ -467,16 +477,18 @@ impl NesApp {
 
         if !session.paused {
             let game_id = game_window::viewport_id();
+            let typing = self.overlay_typing;
             for button in Button::ALL {
-                let down = self
-                    .settings
-                    .key_name(button)
-                    .and_then(|name| egui::Key::from_name(name))
-                    .map(|key| {
-                        ctx.input(|i| i.key_down(key))
-                            || ctx.input_for(game_id, |i| i.key_down(key))
-                    })
-                    .unwrap_or(false);
+                let down = !typing
+                    && self
+                        .settings
+                        .key_name(button)
+                        .and_then(|name| egui::Key::from_name(name))
+                        .map(|key| {
+                            ctx.input(|i| i.key_down(key))
+                                || ctx.input_for(game_id, |i| i.key_down(key))
+                        })
+                        .unwrap_or(false);
                 let pad = self.pads.mask(0) & button.bit() != 0;
                 session.emulator.set_button(0, button, down || pad);
                 let pad_two = self.pads.mask(1) & button.bit() != 0;

@@ -47,7 +47,7 @@ keyboard and gamepad input and produces audio.
 | Interface | egui desktop application with a wgpu-backed renderer |
 | Version | `0.6.0` in `Cargo.toml`; source on `main`, not yet tagged |
 | Completion | 65 percent on the project scale, level 6.5 of 10 |
-| Tests | 102 passing: 97 across nine integration files plus 5 unit tests in the app |
+| Tests | 107 passing: 97 across nine integration files plus 10 unit tests in the app |
 | Mappers | 73 iNES mapper ids: 16 hand-written boards plus 57 through a shared extra-board engine |
 | Timing | NTSC and PAL, detected from the cartridge header |
 | Audio | 44.1 kHz non-linear mixer, plus MMC5 and VRC6 expansion audio |
@@ -212,15 +212,23 @@ NES Core behaves like a store client rather than a single monolithic window:
   a launcher, the way a store client behaves. There is no in-window
   "Now Playing" section.
 - **Alt+R overlay.** Press <kbd>Alt</kbd>+<kbd>R</kbd> (or click the hint) in
-  the game window to bring a minimal, zero-radius overlay into the top-left
-  corner with pause/resume, reset, fullscreen, ten save-state slots (save on
-  top, load below), cheats and audio. Press <kbd>Alt</kbd>+<kbd>R</kbd> again
+  the game window to open a compact panel in the top-left corner: the game
+  name with its mapper and frame rate, **Fullscreen**, **Pause** and **Reset**,
+  ten save-state slots (save on top, load below), the game's cheats with a
+  quick-add field, and an audio slider. Press <kbd>Alt</kbd>+<kbd>R</kbd> again
   or <kbd>Escape</kbd> to close it.
+  - The highlighted slot is the one <kbd>F5</kbd> saves to and <kbd>F8</kbd>
+    loads. Clicking a save slot saves there and selects it; load slots without a
+    save are dimmed.
+  - The cheat list shows every cheat for the game, including the frozen memory
+    addresses added from the Cheats page. Tick a box to switch a cheat on or off.
+  - The audio slider turns red while hovered or dragged.
 - **Stop button.** While a game is running, the library card's button reads
   **Stop** instead of **Play**; pressing it closes the game window and stops
   emulation and audio.
-- **Hotkeys.** <kbd>1</kbd> saves to slot 0 and <kbd>2</kbd> loads slot 0 in
-  addition to <kbd>F5</kbd> / <kbd>F8</kbd>. <kbd>Space</kbd> pauses,
+- **Hotkeys.** <kbd>1</kbd> and <kbd>2</kbd> work like <kbd>F5</kbd> / <kbd>F8</kbd>
+  (save and load the selected slot), and all of them work while the overlay is
+  open, except while you are typing a cheat code. <kbd>Space</kbd> pauses,
   <kbd>F2</kbd> resets, <kbd>F11</kbd> toggles fullscreen, <kbd>Escape</kbd>
   closes the overlay or leaves fullscreen.
 
@@ -302,8 +310,8 @@ Emulator shortcuts:
 | --- | --- |
 | <kbd>Space</kbd> | Pause or resume |
 | <kbd>F2</kbd> | Reset console |
-| <kbd>F5</kbd> / <kbd>1</kbd> | Save slot 0 |
-| <kbd>F8</kbd> / <kbd>2</kbd> | Load slot 0 |
+| <kbd>F5</kbd> / <kbd>1</kbd> | Save the selected slot |
+| <kbd>F8</kbd> / <kbd>2</kbd> | Load the selected slot |
 | <kbd>F11</kbd> | Toggle fullscreen |
 | <kbd>Alt</kbd>+<kbd>R</kbd> | Open the game overlay |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open a ROM |
@@ -331,8 +339,9 @@ until a few addresses remain, then press Freeze. Cheats are saved per game.
 
 ## Testing and CI
 
-The suite comprises 102 tests: 97 in nine integration files plus 5 unit tests
-for the gamepad mapping in `src/app/gamepad.rs`:
+The suite comprises 107 tests: 97 in nine integration files plus 10 unit tests
+in the app (5 for the gamepad mapping in `src/app/gamepad.rs`, 5 for the
+overlay geometry in `src/app/game_window.rs`):
 
 | File | Tests | Coverage |
 | --- | --- | --- |
